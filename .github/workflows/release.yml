@@ -41,6 +41,9 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "$(Resolve-Path 'runtime');$env:PATH"
+          $pyTmp = (Resolve-Path (New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'py-tmp'))).Path
+          $env:TEMP = $pyTmp
+          $env:TMP = $pyTmp
           $env:WORKS_ASSISTANT_DATA = Join-Path $env:RUNNER_TEMP 'ci-data'
           $env:WORKS_ARCHIVE_ROOT = Join-Path $env:RUNNER_TEMP 'ci-archive'
           New-Item -ItemType Directory -Force -Path $env:WORKS_ASSISTANT_DATA, $env:WORKS_ARCHIVE_ROOT | Out-Null
