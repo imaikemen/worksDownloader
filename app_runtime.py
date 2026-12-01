@@ -14,7 +14,7 @@ from pathlib import Path
 import bundled_runtime
 
 APP_NAME = '作品鉴赏downloader'
-VERSION = '1.0.1'
+VERSION = '2.0.0'
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get('WORKS_ASSISTANT_DATA') or Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'WorksAppreciationDownloader')
 DATA_DIR.mkdir(parents=True, exist_ok=True)

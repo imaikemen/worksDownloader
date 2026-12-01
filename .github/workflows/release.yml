@@ -1,0 +1,91 @@
+name: Build & Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Prepare third-party runtime (FFmpeg, Node.js, @lucasygu/redbook)
+        run: python scripts/prepare_runtime.py
+
+      - name: Run privacy & compliance audit
+        run: python scripts/privacy_audit.py
+
+      - name: Run full unit tests
+        shell: pwsh
+        run: |
+          $env:PATH = "$(Resolve-Path 'runtime');$env:PATH"
+          $env:WORKS_ASSISTANT_DATA = Join-Path $env:RUNNER_TEMP 'ci-data'
+          $env:WORKS_ARCHIVE_ROOT = Join-Path $env:RUNNER_TEMP 'ci-archive'
+          New-Item -ItemType Directory -Force -Path $env:WORKS_ASSISTANT_DATA, $env:WORKS_ARCHIVE_ROOT | Out-Null
+          python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Build single-file Portable EXE with PyInstaller
+        run: python -m PyInstaller --clean --noconfirm build.spec
+
+      - name: Build Windows Setup Installer with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $candidate = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+            if (Test-Path $candidate) { $iscc = $candidate } else { throw 'Inno Setup ISCC.exe not found' }
+          } else {
+            $iscc = $iscc.Source
+          }
+          & $iscc 'installer\setup.iss'
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'release-assets' | Out-Null
+          Copy-Item 'dist\WorksDownloader-v2.0.0-Public.exe' 'release-assets\WorksDownloader-v2.0.0-Portable.exe'
+          Copy-Item 'dist\installer\WorksDownloader-v2.0.0-Setup.exe' 'release-assets\WorksDownloader-v2.0.0-Setup.exe'
+          $lines = Get-ChildItem 'release-assets\*.exe' | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+            "$h  $($_.Name)"
+          }
+          $lines | Set-Content -Path 'release-assets\SHA256SUMS.txt' -Encoding UTF8
+          Get-Content 'release-assets\SHA256SUMS.txt'
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/WorksDownloader-v2.0.0-Setup.exe
+            release-assets/WorksDownloader-v2.0.0-Portable.exe
+            release-assets/SHA256SUMS.txt

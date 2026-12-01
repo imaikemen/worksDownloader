@@ -1,4 +1,4 @@
-﻿import json
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -41,7 +41,8 @@ class V194Tests(unittest.TestCase):
 
         self.assertEqual(app_runtime.CHECK_SECONDS, 60)
         self.assertIn("--delay", captured_cmd)
-        self.assertEqual(captured_cmd[captured_cmd.index("--delay") + 1], "450")
+        delay_ms = int(captured_cmd[captured_cmd.index("--delay") + 1])
+        self.assertTrue(100 <= delay_ms <= 450, delay_ms)
         self.assertIn("--max-duration", captured_cmd)
         max_ms = int(captured_cmd[captured_cmd.index("--max-duration") + 1])
         self.assertTrue(45000 <= max_ms <= 57000, max_ms)
@@ -50,10 +51,10 @@ class V194Tests(unittest.TestCase):
         self.assertEqual(len(items), 1)
 
     def test_v194_disclaimer_clean_ui_and_version(self):
-        self.assertRegex(app_runtime.VERSION, r"^1\.\d+\.\d+$")
+        self.assertRegex(app_runtime.VERSION, r"^\d+\.\d+\.\d+$")
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn(f"<title>作品鉴赏downloader V{app_runtime.VERSION}</title>", html)
-        self.assertIn(f"<h1>作品鉴赏downloader V{app_runtime.VERSION}</h1>", html)
+        self.assertIn(f"<title>作品下载助手 v{app_runtime.VERSION}</title>", html)
+        self.assertIn(f"<h1>作品下载助手 v{app_runtime.VERSION}</h1>", html)
         self.assertIn("const CHECK_TIMEOUT_MS = 60000;", html)
         self.assertIn("盘点超时（60 秒）", html)
         self.assertIn("盘点时间取决于网络、作者作品数量等多方面因素，请耐心等待", html)

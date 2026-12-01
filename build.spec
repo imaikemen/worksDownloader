@@ -2,7 +2,7 @@
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('index.html', '.'), ('licenses', 'licenses')]
+datas = [('index.html', '.'), ('app_icon.ico', '.'), ('app_icon.png', '.'), ('licenses', 'licenses'), ('browser-extension', 'browser-extension')]
 if Path('runtime').is_dir():
     datas.append(('runtime', 'runtime'))
 
@@ -54,7 +54,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='作品鉴赏downloader-V1.0.1',
+    name='WorksDownloader-v2.0.0-Public',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -67,4 +67,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon='app_icon.ico',
 )

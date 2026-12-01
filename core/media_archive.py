@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local media archive worker for Windows."""
+"""Restricted local media archive worker for Windows."""
 
 from __future__ import annotations
 
@@ -74,17 +74,16 @@ except ImportError:
 
 
 def local_data_root() -> Path:
-    configured = os.environ.get("WORKS_ASSISTANT_DATA")
-    if configured:
-        return Path(configured).expanduser()
+    override = os.environ.get("WORKS_ASSISTANT_DATA", "").strip()
+    if override:
+        return Path(override)
     if os.name == "nt":
         return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "WorksAppreciationDownloader"
     return Path.home() / ".local" / "share" / "WorksAppreciationDownloader"
 
 
 if os.name == "nt":
-    _cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    sys.pycache_prefix = str(_cache_root / "WorksAppreciationDownloader" / "pycache")
+    sys.pycache_prefix = str(local_data_root() / "pycache")
 else:
     sys.pycache_prefix = str(Path.home() / "Library" / "Caches" / "WorksAppreciationDownloader" / "pycache")
 
@@ -121,7 +120,7 @@ MAX_TOTAL_MEDIA_BYTES = 512 * 1024 * 1024
 MAX_INPUT_MEDIA_BYTES = 1024 * 1024 * 1024
 MAX_AUDIO_BYTES = 768 * 1024 * 1024
 MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024
-CHUNK_BYTES = 64 * 1024
+CHUNK_BYTES = 256 * 1024
 SAFE_SUBPROCESS_ENV_KEYS = {
     "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SYSTEMROOT",
     "WINDIR", "PATHEXT", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
@@ -140,19 +139,40 @@ OFFICIAL_SESSION_ERROR_CODES = {
     "channels_backend_unavailable",
 }
 PLATFORM_DIRS = {
+    "wechat_channels": "视频号",
+    "wechat_official_account": "公众号",
+    "bilibili": "B站",
     "xiaohongshu": "小红书",
     "douyin": "抖音",
     "weibo": "微博",
+    "x": "X",
 }
 PLATFORM_COOKIE_DOMAINS = {
-    "xiaohongshu": (".xiaohongshu.com", ".rednote.com", ".xhslink.cn", ".xhslink.com", ".xhscdn.com", ".xhsimg.com"),
+    "bilibili": (".bilibili.com", ".b23.tv"),
+    "xiaohongshu": (".xiaohongshu.com", "xiaohongshu.com", ".xhslink.cn", ".xhslink.com", ".xhscdn.com", ".xhsimg.com"),
+    "rednote": (".rednote.com", "rednote.com", ".rednotecdn.com"),
     "douyin": (".douyin.com", ".iesdouyin.com", ".douyincdn.com", ".byteimg.com", ".bytedance.com"),
     "weibo": (".weibo.com", "weibo.com", ".weibo.cn", "weibo.cn", ".sina.com.cn", ".sinaimg.cn"),
+    "x": (".x.com", "x.com", ".twitter.com", "twitter.com"),
 }
+COOKIE_PLATFORMS = {"bilibili", "xiaohongshu", "rednote", "douyin", "weibo", "x"}
 WEIBO_WEB_HOSTS = {"weibo.com", "www.weibo.com", "m.weibo.cn", "video.weibo.com"}
 WEIBO_MEDIA_EXACT_HOSTS = {"video.weibo.com"}
 WEIBO_MEDIA_HOST_SUFFIXES = (".sinaimg.cn", ".weibocdn.com", ".weibo.com")
-SUPPORTED_BROWSERS = ("chrome", "edge", "firefox") if os.name == "nt" else ("safari", "chrome", "firefox")
+X_WEB_HOSTS = {
+    "x.com", "www.x.com", "mobile.x.com",
+    "twitter.com", "www.twitter.com", "mobile.twitter.com",
+    "api.x.com", "api.twitter.com", "cdn.syndication.twimg.com",
+}
+X_MEDIA_EXACT_HOSTS = {"pbs.twimg.com", "video.twimg.com", "abs.twimg.com"}
+X_MEDIA_HOST_SUFFIXES = (".twimg.com",)
+X_RESERVED_PATHS = {
+    "home", "explore", "notifications", "messages", "i", "search", "settings",
+    "compose", "intent", "hashtag", "login", "logout", "signup", "tos", "privacy", "share",
+}
+X_BATCH_LIMIT = 10
+X_COOLDOWN_SECONDS = 60
+SUPPORTED_BROWSERS = ("builtin", "chrome", "edge", "firefox") if os.name == "nt" else ("builtin", "safari", "chrome", "firefox")
 WINDOWS_UNSUPPORTED_PLATFORMS = {"wechat_channels", "wechat_official_account"}
 
 
@@ -168,25 +188,8 @@ def utc_now() -> str:
 
 
 def archive_root() -> Path:
-    configured = os.environ.get("WORKS_ARCHIVE_ROOT") or os.environ.get("WECHAT_ARCHIVE_ROOT")
-    if configured:
-        return Path(configured).expanduser()
-    if os.name == "nt":
-        import ctypes
-        import string
-        system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/").upper()
-        fixed_drives = []
-        for letter in string.ascii_uppercase:
-            root = f"{letter}:\\"
-            try:
-                if ctypes.windll.kernel32.GetDriveTypeW(root) == 3 and Path(root).is_dir():
-                    fixed_drives.append(f"{letter}:")
-            except OSError:
-                continue
-        non_system = [d for d in fixed_drives if d.upper() != system_drive]
-        chosen = non_system[0] if non_system else (fixed_drives[0] if fixed_drives else system_drive)
-        return Path(f"{chosen}\\WorksDownloader")
-    return Path.home() / "Downloads" / "WorksDownloader"
+    configured = os.environ.get("WECHAT_ARCHIVE_ROOT")
+    return Path(configured).expanduser() if configured else Path.home() / "Documents" / "WorksDownloader"
 
 
 def windows_experimental_wechat_enabled() -> bool:
@@ -221,7 +224,7 @@ def mp_api_token() -> str:
 
 
 def require_enabled() -> None:
-    if (os.environ.get("WORKS_ARCHIVE_ENABLED") or os.environ.get("WECHAT_ARCHIVE_ENABLED") or "").strip().lower() not in {"1", "true", "yes"}:
+    if os.environ.get("WECHAT_ARCHIVE_ENABLED", "").strip().lower() not in {"1", "true", "yes"}:
         raise ArchiveError("archive_disabled", "本地归档尚未启用。请先确认飞书访问策略。", 69)
 
 
@@ -397,6 +400,114 @@ def operation_wait(ceiling=None):
     return ceiling
 
 
+_FETCH_CONNECTIONS = threading.local()
+_RETRYABLE_SOCKET_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.BadStatusLine,
+    http.client.CannotSendRequest,
+    ConnectionResetError,
+    BrokenPipeError,
+)
+
+
+def _has_configured_proxy() -> bool:
+    try:
+        import urllib.request
+
+        return any(urllib.request.getproxies().values())
+    except Exception:
+        return True
+
+
+def _close_pooled_connection(pool: dict, connection_key: tuple[str, int] | None) -> None:
+    if connection_key is None:
+        return
+    connection = pool.pop(connection_key, None)
+    if connection is not None:
+        try:
+            connection.close()
+        except OSError:
+            pass
+
+
+def _fetch_limited_persistent_https(
+    safe_url: str,
+    exact_hosts: set[str],
+    suffixes: tuple[str, ...],
+    max_bytes: int,
+    request_headers: dict[str, str],
+    complete_image: bool,
+) -> tuple[bytes, str, str] | None:
+    if _has_configured_proxy():
+        return None
+    pool = getattr(_FETCH_CONNECTIONS, "pool", None)
+    if pool is None:
+        pool = {}
+        _FETCH_CONNECTIONS.pool = pool
+    current_url = safe_url
+    connection_key = None
+    try:
+        for _ in range(5):
+            parsed = _split_url(current_url)
+            host = (parsed.hostname or "").lower()
+            port = _safe_port(parsed) or 443
+            connection_key = (host, port)
+            path = urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+            response = None
+            connection = None
+            for retry_idx in range(2):
+                connection = pool.get(connection_key)
+                reused = connection is not None
+                timeout = operation_wait(25)
+                if connection is None:
+                    connection = http.client.HTTPSConnection(host, port, timeout=timeout)
+                    pool[connection_key] = connection
+                else:
+                    connection.timeout = timeout
+                    if connection.sock is not None:
+                        connection.sock.settimeout(timeout)
+                try:
+                    connection.request("GET", path, headers=request_headers)
+                    response = connection.getresponse()
+                    break
+                except _RETRYABLE_SOCKET_ERRORS:
+                    _close_pooled_connection(pool, connection_key)
+                    if reused and retry_idx == 0:
+                        continue
+                    raise
+            assert response is not None
+            if response.status in {301, 302, 303, 307, 308}:
+                location = response.getheader("Location")
+                response.read()
+                if str(response.headers.get("Connection") or "").lower() == "close":
+                    _close_pooled_connection(pool, connection_key)
+                if not location:
+                    raise ArchiveError("fetch_failed", "下载失败：重定向缺少目标地址。", 69)
+                current_url = validate_https_url(urljoin(current_url, location), exact_hosts, suffixes)
+                assert_public_dns(_split_url(current_url).hostname or "")
+                continue
+            if response.status >= 400:
+                status = response.status
+                reason = response.reason
+                headers_obj = response.headers
+                _close_pooled_connection(pool, connection_key)
+                raise HTTPError(current_url, status, reason, headers_obj, None)
+            data = read_limited_response(response, max_bytes)
+            mime = response.headers.get_content_type()
+            content_range = response.headers.get("Content-Range", "") if complete_image and response.status == 206 else ""
+            etag = response.headers.get("ETag")
+            if str(response.headers.get("Connection") or "").lower() == "close":
+                _close_pooled_connection(pool, connection_key)
+            if content_range:
+                opener = build_opener(SafeRedirectHandler(exact_hosts, suffixes))
+                data = complete_image_response(opener, current_url, request_headers, data, content_range, etag, max_bytes)
+            return data, mime, current_url
+        raise ArchiveError("fetch_failed", "下载失败：重定向次数过多。", 69)
+    except Exception:
+        _close_pooled_connection(pool, connection_key)
+        raise
+
+
 def fetch_limited(
     raw_url: str,
     *,
@@ -408,15 +519,22 @@ def fetch_limited(
 ) -> tuple[bytes, str, str]:
     safe_url = validate_https_url(raw_url, exact_hosts, suffixes)
     assert_public_dns(_split_url(safe_url).hostname or "")
-    request_headers = {"User-Agent": "Mozilla/5.0 WorksAppreciationDownloader/1.0"}
+    request_headers = {"User-Agent": "Mozilla/5.0 WorksDownloader/2.0"}
     request_headers.update(headers or {})
     if complete_image:
         request_headers["Range"] = "bytes=0-"
     request = Request(safe_url, headers=request_headers)
-    opener = build_opener(SafeRedirectHandler(exact_hosts, suffixes))
+    opener = None
     last_error = None
     for _ in range(3):
         try:
+            direct = _fetch_limited_persistent_https(
+                safe_url, exact_hosts, suffixes, max_bytes, request_headers, complete_image
+            )
+            if direct is not None:
+                return direct
+            if opener is None:
+                opener = build_opener(SafeRedirectHandler(exact_hosts, suffixes))
             with opener.open(request, timeout=operation_wait(25)) as response:
                 data = read_limited_response(response, max_bytes)
                 mime, final_url = response.headers.get_content_type(), response.geturl()
@@ -431,7 +549,7 @@ def fetch_limited(
             last_error = exc
             if exc.code < 500 and exc.code not in {408, 429}:
                 break
-        except (URLError, TimeoutError, ValueError) as exc:
+        except (URLError, TimeoutError, ValueError, OSError, http.client.HTTPException) as exc:
             last_error = exc
     raise ArchiveError("fetch_failed", f"下载失败：{last_error}", 69) from last_error
 
@@ -560,9 +678,11 @@ def _transfer_public_media(safe_url, target, referer, max_bytes, *, clean_douyin
 
 _DOWNLOAD_CONNECTIONS = threading.local()
 TRANSFER_OBSERVER = threading.local()
-_RANGE_FILES = threading.BoundedSemaphore(2)
+_RANGE_FILES = threading.BoundedSemaphore(4)
 _MEDIA_ROUTES = {}
 _MEDIA_ROUTES_LOCK = threading.Lock()
+_IMAGE_ROUTES = {}
+_IMAGE_ROUTES_LOCK = threading.Lock()
 
 
 def whole_media_size(status, headers):
@@ -623,7 +743,7 @@ def _download_media_range(url, etag, total, interval, path, referer, observer, *
 
 def download_video_ranges(url, headers, total, target, referer, *, clean_douyin=False):
     etag = str(headers.get("ETag") or "")
-    if (target.suffix.lower() != ".mp4" or total < 12 * 1024 * 1024
+    if (target.suffix.lower() != ".mp4" or total < 6 * 1024 * 1024
             or not etag.startswith('"') or not etag.endswith('"')
             or str(headers.get("Accept-Ranges") or "").lower() != "bytes"
             or not _RANGE_FILES.acquire(blocking=False)):
@@ -632,7 +752,8 @@ def download_video_ranges(url, headers, total, target, referer, *, clean_douyin=
     observer = getattr(TRANSFER_OBSERVER, "callback", None)
     try:
         with tempfile.TemporaryDirectory(prefix=".media-ranges-", dir=target.parent) as staging:
-            parts = [Path(staging) / f"part-{i}" for i in range(3)]
+            part_count = 4 if total > 12 * 1024 * 1024 else 3
+            parts = [Path(staging) / f"part-{i}" for i in range(part_count)]
             boundaries = [i * total // len(parts) for i in range(len(parts) + 1)]
             with ThreadPoolExecutor(max_workers=len(parts), thread_name_prefix="media-range") as pool:
                 futures = [
@@ -682,6 +803,32 @@ def prefer_media_routes(urls):
     return sorted(urls, key=rank)
 
 
+def record_image_route(url: str, speed: float) -> None:
+    host = (urlsplit(url).hostname or "").lower()
+    if not host:
+        return
+    with _IMAGE_ROUTES_LOCK:
+        if len(_IMAGE_ROUTES) >= 128 and host not in _IMAGE_ROUTES:
+            _IMAGE_ROUTES.pop(next(iter(_IMAGE_ROUTES)))
+        _IMAGE_ROUTES[host] = (time.monotonic(), speed)
+
+
+def prefer_image_routes(urls):
+    """Prefer verified fast image CDN endpoints while keeping relative order otherwise."""
+    now = time.monotonic()
+    with _IMAGE_ROUTES_LOCK:
+        routes = dict(_IMAGE_ROUTES)
+
+    def rank(url):
+        recorded = routes.get((urlsplit(url).hostname or "").lower())
+        if not recorded or now - recorded[0] > 300:
+            return (1, 0)
+        _, speed = recorded
+        return (0, -speed) if speed else (2, 0)
+
+    return sorted(urls, key=rank)
+
+
 def report_media_bytes(size):
     observer = getattr(TRANSFER_OBSERVER, "callback", None)
     if observer is not None:
@@ -717,8 +864,20 @@ def _content_executor(max_parallel: int):
         return _CONTENT_EXECUTOR
 
 
-def _download_with_persistent_https(safe_url: str, target: Path, *, referer: str, max_bytes: int,
-                                    clean_douyin=False) -> bool:
+def _download_with_persistent_https(
+    safe_url: str,
+    target: Path,
+    *,
+    referer: str,
+    max_bytes: int,
+    clean_douyin=False,
+    extra_headers: dict[str, str] | None = None,
+    exact_hosts: set[str] | None = None,
+    suffixes: tuple[str, ...] = (),
+    cookie_jar=None,
+    allow_ranges: bool = True,
+    raise_http_error: bool = False,
+) -> bool:
     """Download via per-thread http.client connections when no proxy is set.
 
     Returns False only when the process has a proxy configured, allowing the
@@ -726,19 +885,16 @@ def _download_with_persistent_https(safe_url: str, target: Path, *, referer: str
     network error is reported as a normal archive error and does not silently
     switch transports halfway through a file.
     """
-    try:
-        import urllib.request
-
-        if any(urllib.request.getproxies().values()):
-            return False
-    except Exception:
-        # If proxy discovery itself fails, retain the conservative urllib path.
+    if _has_configured_proxy():
         return False
 
     transfer_started = time.monotonic()
     temporary = target.with_suffix(target.suffix + ".part")
     temporary.unlink(missing_ok=True)
     current_url = safe_url
+    base_headers = {"User-Agent": "Mozilla/5.0", "Referer": referer, "Range": "bytes=0-"}
+    if extra_headers:
+        base_headers.update(extra_headers)
     pool = getattr(_DOWNLOAD_CONNECTIONS, "pool", None)
     if pool is None:
         pool = {}
@@ -752,44 +908,74 @@ def _download_with_persistent_https(safe_url: str, target: Path, *, referer: str
             host = (parsed.hostname or "").lower()
             port = parsed.port or 443
             connection_key = (host, port)
-            connection = pool.get(connection_key)
-            timeout = operation_wait(30)
-            if connection is None:
-                connection = http.client.HTTPSConnection(host, port, timeout=timeout)
-                pool[connection_key] = connection
-            else:
-                connection.timeout = timeout
-                if connection.sock is not None:
-                    connection.sock.settimeout(timeout)
             path = urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
-            connection.request(
-                "GET",
-                path,
-                headers={"User-Agent": "Mozilla/5.0", "Referer": referer, "Range": "bytes=0-"},
-            )
-            response = connection.getresponse()
+            req_headers = dict(base_headers)
+            if cookie_jar is not None:
+                tmp_req = Request(current_url)
+                cookie_jar.add_cookie_header(tmp_req)
+                cookie_val = tmp_req.get_header("Cookie")
+                if cookie_val:
+                    req_headers["Cookie"] = cookie_val
+            response = None
+            connection = None
+            for retry_idx in range(2):
+                connection = pool.get(connection_key)
+                reused = connection is not None
+                timeout = operation_wait(30)
+                if connection is None:
+                    connection = http.client.HTTPSConnection(host, port, timeout=timeout)
+                    pool[connection_key] = connection
+                else:
+                    connection.timeout = timeout
+                    if connection.sock is not None:
+                        connection.sock.settimeout(timeout)
+                try:
+                    connection.request("GET", path, headers=req_headers)
+                    response = connection.getresponse()
+                    break
+                except _RETRYABLE_SOCKET_ERRORS:
+                    _close_pooled_connection(pool, connection_key)
+                    if reused and retry_idx == 0:
+                        continue
+                    raise
+            assert response is not None
             if response.status in {301, 302, 303, 307, 308}:
                 location = response.getheader("Location")
                 response.read()
+                if str(response.headers.get("Connection") or "").lower() == "close":
+                    _close_pooled_connection(pool, connection_key)
                 if not location:
                     raise ArchiveError("media_redirect_invalid", "媒体重定向没有目标地址。", 69)
-                current_url = validate_public_https_url(urljoin(current_url, location))
+                redirected = urljoin(current_url, location)
+                if exact_hosts is not None or suffixes:
+                    current_url = validate_https_url(redirected, exact_hosts or set(), suffixes)
+                    assert_public_dns(_split_url(current_url).hostname or "")
+                else:
+                    current_url = validate_public_https_url(redirected)
                 continue
             if response.status >= 400:
-                raise ArchiveError("media_download_failed", f"媒体服务器返回 HTTP {response.status}。", 69)
+                status = response.status
+                reason = response.reason
+                headers_obj = response.headers
+                _close_pooled_connection(pool, connection_key)
+                if raise_http_error:
+                    raise HTTPError(current_url, status, reason, headers_obj, None)
+                raise ArchiveError("media_download_failed", f"媒体服务器返回 HTTP {status}。", 69)
             length_header = response.getheader("Content-Length")
             length = int(length_header) if length_header and length_header.isdigit() else None
             if length is not None and length > max_bytes:
                 raise ArchiveError("response_too_large", "视频超过允许大小。")
             expected = whole_media_size(response.status, response.headers)
-            if expected and download_video_ranges(current_url, response.headers, expected, target, referer,
-                                                  clean_douyin=clean_douyin):
+            if allow_ranges and expected and download_video_ranges(
+                current_url, response.headers, expected, target, referer, clean_douyin=clean_douyin
+            ):
                 response.close()
-                connection.close()
-                pool.pop(connection_key, None)
+                _close_pooled_connection(pool, connection_key)
                 return True
             with temporary.open("wb") as output:
                 size = copy_media_stream(response, output, max_bytes, transfer_started)
+            if str(response.headers.get("Connection") or "").lower() == "close":
+                _close_pooled_connection(pool, connection_key)
             if expected is not None and size != expected:
                 raise ArchiveError("media_download_incomplete", "媒体下载不完整。", 69)
             if size <= 0:
@@ -799,17 +985,17 @@ def _download_with_persistent_https(safe_url: str, target: Path, *, referer: str
         raise ArchiveError("media_redirect_invalid", "媒体重定向次数过多。", 69)
     except ArchiveError:
         temporary.unlink(missing_ok=True)
-        if connection_key is not None:
-            connection = pool.pop(connection_key, None)
-            if connection is not None:
-                connection.close()
+        _close_pooled_connection(pool, connection_key)
+        raise
+    except HTTPError:
+        temporary.unlink(missing_ok=True)
+        _close_pooled_connection(pool, connection_key)
         raise
     except (http.client.HTTPException, OSError, TimeoutError, ValueError) as exc:
         temporary.unlink(missing_ok=True)
-        if connection_key is not None:
-            connection = pool.pop(connection_key, None)
-            if connection is not None:
-                connection.close()
+        _close_pooled_connection(pool, connection_key)
+        if raise_http_error:
+            raise
         raise ArchiveError("media_download_failed", "媒体下载失败。", 69) from exc
 
 
@@ -1102,12 +1288,20 @@ def submission_url(raw: str) -> tuple[str, str]:
         raise ArchiveError("invalid_url", "只接受 HTTP(S) 分享链接。")
     if parsed.username or parsed.password or port not in (None, 80, 443):
         raise ArchiveError("invalid_url", "URL 不得包含账号信息或非标准端口。")
-    if host_allowed(host, XHS_WEB_HOSTS | XHS_SHORT_HOSTS, (".xiaohongshu.com", ".rednote.com")):
+    if host == "mp.weixin.qq.com":
+        platform = "wechat_official_account"
+    elif host in {"weixin.qq.com", "channels.weixin.qq.com"} or host.endswith(".video.qq.com"):
+        platform = "wechat_channels"
+    elif host == "b23.tv" or host == "bilibili.com" or host.endswith(".bilibili.com"):
+        platform = "bilibili"
+    elif host_allowed(host, XHS_WEB_HOSTS | XHS_SHORT_HOSTS, (".xiaohongshu.com", ".rednote.com")):
         platform = "xiaohongshu"
     elif host == "douyin.com" or host.endswith(".douyin.com"):
         platform = "douyin"
     elif host in WEIBO_WEB_HOSTS or host.endswith(".weibo.com"):
         platform = "weibo"
+    elif host in X_WEB_HOSTS or host.endswith(".x.com") or host.endswith(".twitter.com"):
+        platform = "x"
     else:
         raise ArchiveError("unsupported_url", f"暂不支持该链接主机：{host}")
     if parsed.scheme == "http" and host not in XHS_SHORT_HOSTS:
@@ -1115,12 +1309,32 @@ def submission_url(raw: str) -> tuple[str, str]:
     netloc = host if port in (None, 80, 443) else parsed.netloc.lower()
     path = parsed.path or "/"
     query = parsed.query
+    if platform == "bilibili":
+        space_match = (
+            re.fullmatch(r"/(\d+)(?:/(?:upload/)?video|/dynamic|/lists|/channel(?:/.*)?)?/?", path)
+            if netloc == "space.bilibili.com"
+            else re.fullmatch(r"/space/(\d+)/?", path) if netloc == "m.bilibili.com" else None
+        )
+        if space_match:
+            return f"https://space.bilibili.com/{space_match.group(1)}/video", "bilibili"
+        bv_match = re.search(r"/video/(BV[0-9A-Za-z]{10})", path)
+        if bv_match and netloc == "m.bilibili.com":
+            return urlunsplit(("https", "www.bilibili.com", f"/video/{bv_match.group(1)}/", query, "")), "bilibili"
     if platform == "weibo":
         uid_match = re.fullmatch(r"/(?:u|profile)/(\d+)/?", path) or re.fullmatch(r"/p/100505(\d+)(?:/.*)?", path)
         if uid_match:
             return f"https://weibo.com/u/{uid_match.group(1)}", "weibo"
         if netloc == "www.weibo.com":
             netloc = "weibo.com"
+    if platform == "x":
+        netloc = "x.com"
+        status_match = re.match(r"^/(?:i/web|i|([A-Za-z0-9_]{1,32}))/status(?:es)?/(\d+)(?:/.*)?$", path)
+        if status_match:
+            user_seg = status_match.group(1) or "i"
+            return f"https://x.com/{user_seg}/status/{status_match.group(2)}", "x"
+        prof_match = re.fullmatch(r"/([A-Za-z0-9_]{1,32})(?:/(?:media|with_replies|highlights|likes|articles))?/?", path)
+        if prof_match and prof_match.group(1).lower() not in X_RESERVED_PATHS:
+            return f"https://x.com/{prof_match.group(1)}", "x"
     return urlunsplit(("https", netloc, path, query, "")), platform
 
 
@@ -1142,8 +1356,13 @@ def is_creator_profile_url(url: str, platform: str) -> bool:
         return bool(re.fullmatch(r"/user/[^/]+", path))
     if platform == "xiaohongshu":
         return bool(re.fullmatch(r"/user/profile/[^/]+", path))
+    if platform == "bilibili":
+        return bool(re.fullmatch(r"/\d+(?:/(?:upload/)?video|/dynamic|/lists|/channel(?:/.*)?)?", path)) and "space.bilibili.com" in url
     if platform == "weibo":
         return bool(re.fullmatch(r"/(?:u|profile)/\d+", path) or re.fullmatch(r"/p/100505\d+(?:/.*)?", path))
+    if platform == "x":
+        m = re.fullmatch(r"/([A-Za-z0-9_]{1,32})", path)
+        return bool(m and m.group(1).lower() not in X_RESERVED_PATHS)
     return False
 
 
@@ -1153,12 +1372,14 @@ def stable_content_id(platform: str, url: str) -> str:
 
 def submission_content_id(platform: str, url: str) -> str:
     host = (_split_url(url).hostname or "").lower()
-    if host in {"v.douyin.com"} | XHS_SHORT_HOSTS:
+    if host in {"b23.tv", "v.douyin.com"} | XHS_SHORT_HOSTS:
         url = resolve_transparent_core_url(url, platform)
     patterns = {
+        "bilibili": r"(BV[0-9A-Za-z]{10})",
         "xiaohongshu": r"/(?:explore|discovery/item)/([0-9a-fA-F]{24})(?:[/?]|$)",
         "douyin": r"/video/(\d+)(?:[/?]|$)",
         "weibo": r"/(?:\d+|detail|status)/([0-9A-Za-z]+)(?:[/?]|$)",
+        "x": r"/status(?:es)?/(\d+)(?:[/?]|$)",
     }
     match = re.search(patterns.get(platform, r"(?!)"), url)
     if match:
@@ -1818,6 +2039,8 @@ def _process_content_job_unlocked(
             return process_channel_content(manifest, manifest_path, root, deadline=deadline)
         if manifest.get("platform") == "wechat_official_account":
             return process_official_article(manifest, manifest_path, root)
+        if manifest.get("platform") == "bilibili":
+            return process_transparent_video(manifest, manifest_path, root)
         if manifest.get("media_ids"):
             return process_selected_media(manifest, manifest_path, root)
         if manifest.get("platform") == "xiaohongshu":
@@ -1826,6 +2049,8 @@ def _process_content_job_unlocked(
             return process_transparent_video(manifest, manifest_path, root)
         if manifest.get("platform") == "weibo":
             return process_weibo_work(manifest, manifest_path, root)
+        if manifest.get("platform") == "x":
+            return process_x_work(manifest, manifest_path, root)
         raise ArchiveError("platform_not_implemented", f"平台尚未接入 worker：{manifest.get('platform')}", 69)
     except Exception as exc:
         platform = str(manifest.get("platform"))
@@ -2498,8 +2723,7 @@ def transparent_core_sha256(root: Path) -> str:
 
 
 def transparent_core_root() -> Path:
-    import importlib.util
-    bundled = Path(__file__).resolve().parent / "vendor" / "transparent-core"
+    bundled = Path(__file__).resolve().parents[1] / "vendor" / "transparent-core"
     installed = local_data_root() / "transparent-core" / TRANSPARENT_CORE_REVISION
     for core in (bundled, installed):
         if not core.exists():
@@ -2507,19 +2731,11 @@ def transparent_core_root() -> Path:
         if transparent_core_sha256(core) != TRANSPARENT_CORE_SHA256:
             raise ArchiveError("transparent_core_invalid", f"透明派生核心校验失败：{core}", 69)
         return core
-    spec = importlib.util.find_spec("yt_dlp")
-    if spec and spec.origin:
-        origin_path = Path(spec.origin)
-        if origin_path.exists():
-            return origin_path.resolve().parents[1]
-        return Path(__file__).resolve().parent
-    raise ArchiveError("transparent_core_missing", "媒体解析核心 yt-dlp 未安装，请执行 pip install -r requirements.txt。", 69)
+    raise ArchiveError("transparent_core_missing", "透明派生核心未安装。请重新运行 bootstrap.ps1 -Action Install。", 69)
 
 
 def platform_cookie_jar(platform: str) -> Path:
-    if os.name == "nt":
-        return local_data_root() / "cookies" / f"{platform}.txt"
-    return Path.home() / "Library" / "Application Support" / "WorksAppreciationDownloader" / "cookies" / f"{platform}.txt"
+    return local_data_root() / "cookies" / f"{platform}.txt"
 
 
 class SilentCookieLogger:
@@ -2536,29 +2752,551 @@ def transparent_core_needs_login(exc: Exception) -> bool:
     return any(marker in message for marker in ("cookie", "login", "fresh", "401", "403", "captcha", "verify", "验证", "访问频繁"))
 
 
-def extract_platform_browser_cookies(platform: str, browser: str):
+_PLATFORM_DEFAULT_COOKIE_DOMAINS = {
+    "douyin": (".douyin.com",),
+    "xiaohongshu": (".xiaohongshu.com",),
+    "rednote": (".rednote.com",),
+    "weibo": (".weibo.com",),
+    "x": (".x.com", ".twitter.com"),
+    "bilibili": (".bilibili.com",),
+}
+
+
+def xhs_cookie_slot(backend: str) -> str:
+    return "rednote" if str(backend or "").strip().lower() == "rednote" else "xiaohongshu"
+
+
+def xhs_cookie_jar_path(url_or_backend: str) -> Path:
+    raw = str(url_or_backend or "").strip().lower()
+    if raw in {"rednote", "global"}:
+        return platform_cookie_jar("rednote")
+    if raw in {"xhs", "xiaohongshu", "mainland"}:
+        return platform_cookie_jar("xiaohongshu")
+    try:
+        return platform_cookie_jar(xhs_cookie_slot(_redbook_backend(url_or_backend)))
+    except Exception:
+        return platform_cookie_jar("xiaohongshu")
+
+
+def _xhs_domain_cookie_dict_from_jar(jar, backend: str) -> dict[str, str]:
+    target = "rednote.com" if backend == "rednote" else "xiaohongshu.com"
+    cookies: dict[str, str] = {}
+    for cookie in jar or ():
+        if not getattr(cookie, "name", None):
+            continue
+        dom = str(getattr(cookie, "domain", "") or "").lower().lstrip(".")
+        if dom == target or dom.endswith("." + target):
+            cookies[str(cookie.name)] = str(cookie.value or "")
+    return cookies
+
+
+def _cookie_matches_platform(domain: str, domains: tuple[str, ...]) -> bool:
+    normalized = str(domain or "").strip().lower()
+    if not normalized:
+        return False
+    return any(normalized == suffix.lstrip(".") or normalized.endswith(suffix) for suffix in domains)
+
+
+def _new_cookie_jar():
+    try:
+        core = transparent_core_root()
+        if str(core) not in sys.path:
+            sys.path.insert(0, str(core))
+        from yt_dlp.cookies import YoutubeDLCookieJar  # type: ignore[import-not-found]
+        return YoutubeDLCookieJar()
+    except Exception:
+        return http.cookiejar.MozillaCookieJar()
+
+
+def _make_cookie(name: str, value: str, domain: str, path: str = "/", *, expires: int | None = None,
+                 secure: bool = True, httponly: bool = False) -> http.cookiejar.Cookie:
+    dom = str(domain or "").strip().lower()
+    dom_dot = dom.startswith(".")
+    rest = {"HttpOnly": None} if httponly else {}
+    return http.cookiejar.Cookie(
+        version=0,
+        name=name,
+        value=value,
+        port=None,
+        port_specified=False,
+        domain=dom,
+        domain_specified=bool(dom),
+        domain_initial_dot=dom_dot,
+        path=path or "/",
+        path_specified=True,
+        secure=bool(secure),
+        expires=expires,
+        discard=expires is None,
+        comment=None,
+        comment_url=None,
+        rest=rest,
+        rfc2109=False,
+    )
+
+
+def _resume_waiting_jobs_for_platform(platform: str, root: Path) -> int:
+    target_platform = "xiaohongshu" if platform == "rednote" else platform
+    resumed = 0
+    jobs_dir = root / "jobs"
+    if not jobs_dir.is_dir():
+        return 0
+    for manifest_path in jobs_dir.glob("content-????????T??????Z-????????/manifest.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if manifest.get("platform") == target_platform and manifest.get("status") in {"waiting_for_authorization", "waiting_for_reauthentication"}:
+            manifest.update({"status": "queued", "updated_at": utc_now()})
+            manifest.pop("next_action", None)
+            manifest.pop("error", None)
+            write_json(manifest_path, manifest)
+            resumed += 1
+    for manifest_path in jobs_dir.glob("batch-????????T??????Z-????????/manifest.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if manifest.get("kind") == "creator_batch" and manifest.get("platform") == target_platform and manifest.get("status") == "waiting_for_reauthentication":
+            manifest.update({"status": "processing", "updated_at": utc_now()})
+            manifest.pop("next_action", None)
+            write_json(manifest_path, manifest)
+            resumed += 1
+    return resumed
+
+
+def cookie_meta_path() -> Path:
+    return platform_cookie_jar("douyin").parent / "cookie_meta.json"
+
+
+def _read_cookie_meta() -> dict:
+    path = cookie_meta_path()
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _record_cookie_meta(platform: str, source: str, count: int) -> None:
+    meta = _read_cookie_meta()
+    meta[platform] = {
+        "source": str(source or "unknown"),
+        "count": int(count),
+        "updated_at": utc_now(),
+    }
+    try:
+        write_json(cookie_meta_path(), meta)
+    except OSError:
+        pass
+
+
+def _load_mozilla_jar_safe(path: Path) -> http.cookiejar.MozillaCookieJar | None:
+    if not path.is_file():
+        return None
+    try:
+        if path.stat().st_size <= 0:
+            return None
+        loaded = http.cookiejar.MozillaCookieJar(str(path))
+        loaded.load(ignore_discard=True, ignore_expires=True)
+        return loaded
+    except (OSError, http.cookiejar.LoadError):
+        return None
+
+
+def _inspect_xhs_slot_status(backend: str, meta: dict) -> dict:
+    slot = xhs_cookie_slot(backend)
+    domains = PLATFORM_COOKIE_DOMAINS[slot]
+    primary_jar = _load_mozilla_jar_safe(platform_cookie_jar(slot))
+    matched = [c for c in (primary_jar or ()) if _cookie_matches_platform(c.domain, domains)]
+    used_legacy = False
+    if backend == "rednote" and not matched:
+        legacy_jar = _load_mozilla_jar_safe(platform_cookie_jar("xiaohongshu"))
+        matched = [c for c in (legacy_jar or ()) if _cookie_matches_platform(c.domain, domains)]
+        used_legacy = bool(matched)
+    info = meta.get(slot) if isinstance(meta.get(slot), dict) else {}
+    if used_legacy and not info and isinstance(meta.get("xiaohongshu"), dict):
+        info = meta["xiaohongshu"]
+    cookie_map = _xhs_domain_cookie_dict_from_jar(matched, backend)
+    count = len(matched)
+    has_session = bool(cookie_map.get("a1") and cookie_map.get("web_session"))
+    return {
+        "domain": "rednote.com" if backend == "rednote" else "xiaohongshu.com",
+        "imported": bool(count > 0),
+        "has_session": has_session,
+        "cookie_count": count,
+        "source": str(info.get("source") or ("saved" if count > 0 else "")),
+        "updated_at": str(info.get("updated_at") or ""),
+    }
+
+
+def cookie_status_summary() -> dict:
+    meta = _read_cookie_meta()
+    result = {}
+    for platform in ("douyin", "xiaohongshu", "weibo", "x", "bilibili"):
+        if platform == "xiaohongshu":
+            xhs_info = _inspect_xhs_slot_status("xhs", meta)
+            rn_info = _inspect_xhs_slot_status("rednote", meta)
+            latest = rn_info if (rn_info["imported"] and (not xhs_info["imported"] or rn_info["updated_at"] > xhs_info["updated_at"])) else xhs_info
+            result[platform] = {
+                "imported": bool(xhs_info["imported"] or rn_info["imported"]),
+                "has_session": bool(xhs_info["has_session"] or rn_info["has_session"]),
+                "cookie_count": xhs_info["cookie_count"] + rn_info["cookie_count"],
+                "source": latest["source"] if (xhs_info["imported"] or rn_info["imported"]) else "",
+                "updated_at": max(xhs_info["updated_at"], rn_info["updated_at"]),
+                "domains": {"xhs": xhs_info, "rednote": rn_info},
+            }
+            continue
+        jar_path = platform_cookie_jar(platform)
+        exists = jar_path.is_file() and jar_path.stat().st_size > 0
+        info = meta.get(platform) if isinstance(meta.get(platform), dict) else {}
+        count = int(info.get("count") or 0)
+        if exists and count <= 0:
+            loaded = _load_mozilla_jar_safe(jar_path)
+            count = len(loaded) if loaded is not None else 0
+        result[platform] = {
+            "imported": bool(exists and count > 0),
+            "cookie_count": count if exists else 0,
+            "source": str(info.get("source") or ("saved" if exists else "")),
+            "updated_at": str(info.get("updated_at") or ""),
+        }
+    return result
+
+
+def load_saved_platform_cookies(platform: str):
     domains = PLATFORM_COOKIE_DOMAINS.get(platform)
-    if not domains:
-        raise ArchiveError("invalid_platform", "Cookie 导入只支持 B站、小红书、抖音、微博和 X。")
+    if not domains or platform not in COOKIE_PLATFORMS:
+        raise ArchiveError("invalid_platform", "Cookie 导入只支持 B站、小红书、RedNote、抖音、微博和 X。")
+    cookie_path = platform_cookie_jar(platform)
+    if not cookie_path.is_file():
+        if platform == "rednote":
+            legacy_path = platform_cookie_jar("xiaohongshu")
+            if legacy_path.is_file():
+                cookie_path = legacy_path
+            else:
+                raise ArchiveError(
+                    "platform_cookies_missing",
+                    "尚未导入 RedNote（rednote.com）的内置/同步登录态。请在登录区选择「RedNote（海外）」同步 Cookie。",
+                    69,
+                )
+        else:
+            raise ArchiveError(
+                "platform_cookies_missing",
+                "尚未导入该平台的内置/同步登录态。请点击「应用内窗口登录」或「Edge/Chrome 插件」同步，也可点击「手动导入」。",
+                69,
+            )
+    loaded = http.cookiejar.MozillaCookieJar(str(cookie_path))
+    try:
+        loaded.load(ignore_discard=True, ignore_expires=True)
+    except (OSError, http.cookiejar.LoadError) as exc:
+        raise ArchiveError("cookie_import_failed", "已保存的 Cookie 文件损坏或无法读取，请重新导入。", 69) from exc
+    filtered = _new_cookie_jar()
+    for cookie in loaded:
+        if _cookie_matches_platform(cookie.domain, domains):
+            filtered.set_cookie(cookie)
+    if platform == "rednote" and not len(filtered) and cookie_path != platform_cookie_jar("xiaohongshu"):
+        legacy = _load_mozilla_jar_safe(platform_cookie_jar("xiaohongshu"))
+        for cookie in legacy or ():
+            if _cookie_matches_platform(cookie.domain, domains):
+                filtered.set_cookie(cookie)
+    if not len(filtered):
+        msg = (
+            "已保存的登录态中没有找到 RedNote（rednote.com）的有效 Cookie，请在登录区选择「RedNote（海外）」重新同步。"
+            if platform == "rednote"
+            else "已保存的登录态中没有找到该平台的有效 Cookie，请重新通过「应用内窗口登录」或「Edge/Chrome 插件」同步。"
+        )
+        raise ArchiveError("platform_cookies_missing", msg, 69)
+    return filtered
+
+
+def _save_partitioned_xhs_cookies(xhs_jar, rednote_jar, root: Path, *, source: str, async_resume: bool = False) -> tuple[int, dict[str, int]]:
+    saved_total = 0
+    counts = {"xhs": len(xhs_jar), "rednote": len(rednote_jar)}
+    if len(xhs_jar):
+        save_platform_cookies("xiaohongshu", xhs_jar)
+        _record_cookie_meta("xiaohongshu", source, len(xhs_jar))
+        saved_total += len(xhs_jar)
+    if len(rednote_jar):
+        save_platform_cookies("rednote", rednote_jar)
+        _record_cookie_meta("rednote", source, len(rednote_jar))
+        saved_total += len(rednote_jar)
+    if saved_total and async_resume:
+        threading.Thread(
+            target=_resume_waiting_jobs_for_platform,
+            args=("xiaohongshu", root),
+            name="resume-jobs-xiaohongshu",
+            daemon=True,
+        ).start()
+    return saved_total, counts
+
+
+def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, source_browser: str = "builtin", async_resume: bool = False) -> dict:
+    from email.utils import parsedate_to_datetime
+    domains = PLATFORM_COOKIE_DOMAINS.get(platform)
+    if not domains or platform not in COOKIE_PLATFORMS:
+        raise ArchiveError("invalid_platform", "Cookie 导入只支持 B站、小红书、RedNote、抖音、微博和 X。")
+
+    def make_cookie_from_dict(item: dict):
+        name = str(item.get("name") or "").strip()
+        value = str(item.get("value") or "")
+        domain = str(item.get("domain") or "").strip().lower()
+        if not name or not domain:
+            return None, ""
+        path = str(item.get("path") or "/") or "/"
+        expires = None
+        raw_exp = item.get("expires")
+        if isinstance(raw_exp, (int, float)) and raw_exp > 0:
+            expires = int(raw_exp)
+        elif isinstance(raw_exp, str) and raw_exp.strip():
+            try:
+                dt = parsedate_to_datetime(raw_exp.strip())
+                ts = int(dt.timestamp())
+                if ts > 86400:
+                    expires = ts
+            except (TypeError, ValueError, OSError):
+                expires = None
+        return _make_cookie(
+            name,
+            value,
+            domain,
+            path,
+            expires=expires,
+            secure=bool(item.get("secure", True)),
+            httponly=bool(item.get("httponly", False)),
+        ), domain
+
+    if platform == "xiaohongshu":
+        xhs_jar = _new_cookie_jar()
+        rn_jar = _new_cookie_jar()
+        for item in raw_cookies or ():
+            if not isinstance(item, dict):
+                continue
+            cookie, domain = make_cookie_from_dict(item)
+            if cookie is None:
+                continue
+            if _cookie_matches_platform(domain, PLATFORM_COOKIE_DOMAINS["xiaohongshu"]):
+                xhs_jar.set_cookie(cookie)
+            elif _cookie_matches_platform(domain, PLATFORM_COOKIE_DOMAINS["rednote"]):
+                rn_jar.set_cookie(cookie)
+        if not len(xhs_jar) and not len(rn_jar):
+            raise ArchiveError(
+                "platform_cookies_missing",
+                "尚未检测到小红书或 RedNote 的登录 Cookie。请先在对应窗口或浏览器完成登录（刷新主页）后再同步。",
+                69,
+            )
+        saved_total, domain_counts = _save_partitioned_xhs_cookies(
+            xhs_jar, rn_jar, root, source=source_browser, async_resume=async_resume
+        )
+        resumed = 0 if async_resume else _resume_waiting_jobs_for_platform("xiaohongshu", root)
+        return {
+            "ok": True,
+            "platform": platform,
+            "browser": source_browser,
+            "status": "imported",
+            "cookie_count": saved_total,
+            "domains": domain_counts,
+            "resumed_jobs": resumed,
+        }
+
+    filtered = _new_cookie_jar()
+    for item in raw_cookies or ():
+        if not isinstance(item, dict):
+            continue
+        cookie, domain = make_cookie_from_dict(item)
+        if cookie is None or not _cookie_matches_platform(domain, domains):
+            continue
+        filtered.set_cookie(cookie)
+    if not len(filtered):
+        msg = (
+            "尚未检测到 RedNote（rednote.com）的登录 Cookie。请先打开并登录 rednote.com 后再同步。"
+            if platform == "rednote"
+            else "尚未检测到该平台的登录 Cookie。请先在对应窗口或浏览器完成登录（刷新主页）后再同步。"
+        )
+        raise ArchiveError("platform_cookies_missing", msg, 69)
+    save_platform_cookies(platform, filtered)
+    _record_cookie_meta(platform, source_browser, len(filtered))
+    if async_resume:
+        threading.Thread(
+            target=_resume_waiting_jobs_for_platform,
+            args=(platform, root),
+            name=f"resume-jobs-{platform}",
+            daemon=True,
+        ).start()
+        resumed = 0
+    else:
+        resumed = _resume_waiting_jobs_for_platform(platform, root)
+    return {
+        "ok": True,
+        "platform": platform,
+        "browser": source_browser,
+        "status": "imported",
+        "cookie_count": len(filtered),
+        "resumed_jobs": resumed,
+    }
+
+
+def save_extension_cookies(platform: str, raw_cookies: list[dict], root: Path, *, source_browser: str = "edge") -> dict:
+    source = str(source_browser or "edge").strip().lower()
+    if source not in {"edge", "chrome", "firefox", "extension"}:
+        source = "extension"
+    return save_webview_cookies(platform, raw_cookies, root, source_browser=source, async_resume=True)
+
+
+def import_manual_cookies(platform: str, raw_text: str, root: Path) -> dict:
+    domains = PLATFORM_COOKIE_DOMAINS.get(platform)
+    if not domains or platform not in COOKIE_PLATFORMS:
+        raise ArchiveError("invalid_platform", "Cookie 导入只支持 B站、小红书、RedNote、抖音、微博和 X。")
+    text = str(raw_text or "").strip()
+    if not text:
+        raise ArchiveError("cookie_import_failed", "请输入 Cookie 内容（支持浏览器 F12 复制的 Cookie 请求头或 Netscape cookies.txt）。", 69)
+    filtered = _new_cookie_jar()
+    rn_jar = _new_cookie_jar() if platform == "xiaohongshu" else None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    netscape_hits = 0
+    for line in lines:
+        if line.startswith("#") and not line.startswith("#HttpOnly_"):
+            continue
+        httponly = line.startswith("#HttpOnly_")
+        body = line[len("#HttpOnly_"):] if httponly else line
+        parts = body.split("\t")
+        if len(parts) >= 7:
+            domain, _flag, path, secure_s, exp_s, name, value = parts[:7]
+            if not name:
+                continue
+            try:
+                exp_val = int(float(exp_s))
+                expires = exp_val if exp_val > 0 else None
+            except ValueError:
+                expires = None
+            cookie_obj = lambda: _make_cookie(
+                name.strip(),
+                value.strip(),
+                domain.strip(),
+                path.strip() or "/",
+                expires=expires,
+                secure=secure_s.strip().upper() == "TRUE",
+                httponly=httponly,
+            )
+            if _cookie_matches_platform(domain, domains):
+                filtered.set_cookie(cookie_obj())
+                netscape_hits += 1
+            elif rn_jar is not None and _cookie_matches_platform(domain, PLATFORM_COOKIE_DOMAINS["rednote"]):
+                rn_jar.set_cookie(cookie_obj())
+                netscape_hits += 1
+    if netscape_hits == 0:
+        header = re.sub(r"(?i)^\s*cookie\s*:\s*", "", " ".join(lines)).strip()
+        default_domains = _PLATFORM_DEFAULT_COOKIE_DOMAINS.get(platform, (domains[0],))
+        for segment in header.split(";"):
+            pair = segment.strip()
+            if "=" not in pair:
+                continue
+            name, value = pair.split("=", 1)
+            name = name.strip()
+            value = value.strip()
+            if not name or re.search(r"[\s\r\n]", name):
+                continue
+            for dom in default_domains:
+                filtered.set_cookie(_make_cookie(name, value, dom, "/", expires=int(time.time()) + 86400 * 30, secure=True))
+    if platform == "xiaohongshu" and rn_jar is not None:
+        if not len(filtered) and not len(rn_jar):
+            raise ArchiveError(
+                "cookie_import_failed",
+                "未解析到有效的小红书 / RedNote Cookie。请确认粘贴的是完整的 Cookie 请求头或 Netscape 格式 cookies.txt。",
+                69,
+            )
+        saved_total, domain_counts = _save_partitioned_xhs_cookies(filtered, rn_jar, root, source="manual", async_resume=False)
+        resumed = _resume_waiting_jobs_for_platform("xiaohongshu", root)
+        return {
+            "ok": True,
+            "platform": platform,
+            "browser": "manual",
+            "status": "imported",
+            "cookie_count": saved_total,
+            "domains": domain_counts,
+            "resumed_jobs": resumed,
+        }
+    if not len(filtered):
+        raise ArchiveError(
+            "cookie_import_failed",
+            "未解析到有效的该平台 Cookie。请确认粘贴的是完整的 Cookie 请求头或 Netscape 格式 cookies.txt。",
+            69,
+        )
+    save_platform_cookies(platform, filtered)
+    _record_cookie_meta(platform, "manual", len(filtered))
+    resumed = _resume_waiting_jobs_for_platform(platform, root)
+    return {
+        "ok": True,
+        "platform": platform,
+        "browser": "manual",
+        "status": "imported",
+        "cookie_count": len(filtered),
+        "resumed_jobs": resumed,
+    }
+
+
+def _extract_raw_browser_jar(browser: str):
+    browser = str(browser or "").strip().lower()
     if browser not in SUPPORTED_BROWSERS:
         raise ArchiveError("unsupported_browser", f"当前系统不支持从 {browser} 导入 Cookie。", 69)
     core = transparent_core_root()
-    sys.path.insert(0, str(core))
+    if str(core) not in sys.path:
+        sys.path.insert(0, str(core))
     try:
         from yt_dlp.cookies import YoutubeDLCookieJar, extract_cookies_from_browser  # type: ignore[import-not-found]
     except ImportError as exc:
         raise ArchiveError("transparent_core_invalid", "透明派生核心无法加载 Cookie 模块。", 69) from exc
     try:
-        browser_jar = extract_cookies_from_browser(browser, logger=SilentCookieLogger())
+        return extract_cookies_from_browser(browser, logger=SilentCookieLogger()), YoutubeDLCookieJar
     except Exception as exc:
+        detail = f"{exc} {getattr(exc, '__cause__', '') or ''}".lower()
+        if browser in {"chrome", "edge"}:
+            label = "Edge" if browser == "edge" else "Chrome"
+            if any(k in detail for k in ("could not copy", "winerror 32", "permission", "another process", "另一个程序")):
+                raise ArchiveError(
+                    "cookie_import_failed",
+                    f"{label} 正在运行并独占锁定了 Cookie 文件，且新版 {label}（v127+）已启用 Windows 应用绑定加密（v20），限制外部程序直接读取。推荐使用 Firefox 火狐浏览器或「应用内窗口登录」，如需复用 {label} 已登录账号请使用「Edge/Chrome 插件」一键同步。",
+                    69,
+                ) from exc
+            if any(k in detail for k in ("dpapi", "decrypt", "v20", "10927", "cryptodome", "pycryptodomex")):
+                raise ArchiveError(
+                    "cookie_import_failed",
+                    f"新版 {label}（v127+）在 Windows 上启用了系统级应用绑定加密（v20），外部程序无法直接解密磁盘 Cookie。推荐使用 Firefox 火狐浏览器或「应用内窗口登录」，如需复用 {label} 已登录账号请使用「Edge/Chrome 插件」一键同步。",
+                    69,
+                ) from exc
+            raise ArchiveError(
+                "cookie_import_failed",
+                f"无法直接从 {label} 读取 Cookie（新版 {label} 启用了文件锁定与 v20 加密）。请改用「Edge/Chrome 插件」同步、「应用内窗口登录」或 Firefox。",
+                69,
+            ) from exc
         raise ArchiveError("cookie_import_failed", "无法从浏览器导入 Cookie；请确认已登录并允许访问。", 69) from exc
-    filtered = YoutubeDLCookieJar()
+
+
+def extract_platform_browser_cookies(platform: str, browser: str):
+    domains = PLATFORM_COOKIE_DOMAINS.get(platform)
+    if not domains or platform not in COOKIE_PLATFORMS:
+        raise ArchiveError("invalid_platform", "Cookie 导入只支持 B站、小红书、RedNote、抖音、微博和 X。")
+    browser = str(browser or "").strip().lower()
+    if browser not in SUPPORTED_BROWSERS:
+        raise ArchiveError("unsupported_browser", f"当前系统不支持从 {browser} 导入 Cookie。", 69)
+    if browser == "builtin":
+        return load_saved_platform_cookies(platform)
+    browser_jar, jar_cls = _extract_raw_browser_jar(browser)
+    filtered = jar_cls()
     for cookie in browser_jar:
-        domain = cookie.domain.lower()
-        if any(domain == suffix.lstrip(".") or domain.endswith(suffix) for suffix in domains):
+        if _cookie_matches_platform(cookie.domain, domains):
             filtered.set_cookie(cookie)
     if not len(filtered):
-        raise ArchiveError("platform_cookies_missing", "所选浏览器中没有找到该平台的登录 Cookie。", 69)
+        if browser in {"chrome", "edge"}:
+            label = "Edge" if browser == "edge" else "Chrome"
+            raise ArchiveError(
+                "platform_cookies_missing",
+                f"未能从 {label} 解密出该平台的登录 Cookie（新版 {label} 的 v20 加密会拦截外部读取）。请使用「Edge/Chrome 插件」同步或「应用内窗口登录」。",
+                69,
+            )
+        domain_hint = "rednote.com" if platform == "rednote" else ("xiaohongshu.com" if platform == "xiaohongshu" else "该平台")
+        raise ArchiveError("platform_cookies_missing", f"所选浏览器中没有找到 {domain_hint} 的登录 Cookie。", 69)
     return filtered
 
 
@@ -2570,7 +3308,7 @@ def save_platform_cookies(platform: str, jar) -> None:
     os.close(descriptor)
     temporary = Path(name)
     try:
-        jar.save(filename=str(temporary))
+        jar.save(filename=str(temporary), ignore_discard=True, ignore_expires=True)
         os.chmod(temporary, 0o600)
         os.replace(temporary, target)
     finally:
@@ -2578,25 +3316,44 @@ def save_platform_cookies(platform: str, jar) -> None:
 
 
 def import_browser_cookies(platform: str, browser: str, root: Path) -> dict:
-    filtered = extract_platform_browser_cookies(platform, browser)
+    browser_norm = str(browser or "").strip().lower()
+    if platform == "xiaohongshu" and browser_norm != "builtin":
+        browser_jar, jar_cls = _extract_raw_browser_jar(browser_norm)
+        xhs_jar = jar_cls()
+        rn_jar = jar_cls()
+        for cookie in browser_jar:
+            if _cookie_matches_platform(cookie.domain, PLATFORM_COOKIE_DOMAINS["xiaohongshu"]):
+                xhs_jar.set_cookie(cookie)
+            elif _cookie_matches_platform(cookie.domain, PLATFORM_COOKIE_DOMAINS["rednote"]):
+                rn_jar.set_cookie(cookie)
+        if not len(xhs_jar):
+            if browser_norm in {"chrome", "edge"}:
+                label = "Edge" if browser_norm == "edge" else "Chrome"
+                raise ArchiveError(
+                    "platform_cookies_missing",
+                    f"未能从 {label} 解密出 xiaohongshu.com 的登录 Cookie（新版 {label} 的 v20 加密会拦截外部读取）。请使用「Edge/Chrome 插件」同步或「应用内窗口登录」。",
+                    69,
+                )
+            raise ArchiveError("platform_cookies_missing", "所选浏览器中没有找到 xiaohongshu.com 的登录 Cookie。", 69)
+        rn_map = _xhs_domain_cookie_dict_from_jar(rn_jar, "rednote")
+        if not (rn_map.get("a1") and rn_map.get("web_session")):
+            rn_jar = jar_cls()
+        saved_total, domain_counts = _save_partitioned_xhs_cookies(xhs_jar, rn_jar, root, source=browser_norm, async_resume=False)
+        resumed = _resume_waiting_jobs_for_platform("xiaohongshu", root)
+        return {
+            "ok": True,
+            "platform": platform,
+            "browser": browser_norm,
+            "status": "imported",
+            "cookie_count": saved_total,
+            "domains": domain_counts,
+            "resumed_jobs": resumed,
+        }
+    filtered = extract_platform_browser_cookies(platform, browser_norm)
     save_platform_cookies(platform, filtered)
-
-    resumed = 0
-    for manifest_path in (root / "jobs").glob("content-????????T??????Z-????????/manifest.json"):
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("platform") == platform and manifest.get("status") in {"waiting_for_authorization", "waiting_for_reauthentication"}:
-            manifest.update({"status": "queued", "updated_at": utc_now()})
-            manifest.pop("next_action", None)
-            manifest.pop("error", None)
-            write_json(manifest_path, manifest)
-            resumed += 1
-    for manifest_path in (root / "jobs").glob("batch-????????T??????Z-????????/manifest.json"):
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("kind") == "creator_batch" and manifest.get("platform") == platform and manifest.get("status") == "waiting_for_reauthentication":
-            manifest.update({"status": "processing", "updated_at": utc_now()})
-            manifest.pop("next_action", None)
-            write_json(manifest_path, manifest)
-    return {"ok": True, "platform": platform, "browser": browser, "status": "imported", "cookie_count": len(filtered), "resumed_jobs": resumed}
+    _record_cookie_meta(platform, browser_norm, len(filtered))
+    resumed = _resume_waiting_jobs_for_platform(platform, root)
+    return {"ok": True, "platform": platform, "browser": browser_norm, "status": "imported", "cookie_count": len(filtered), "resumed_jobs": resumed}
 
 
 def resume_job(job_id: str, root: Path) -> dict:
@@ -2721,7 +3478,11 @@ def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, u
         raise ArchiveError("transparent_core_invalid", "透明派生核心无法加载。", 69) from exc
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    cookie_jar = platform_cookie_jar(platform)
+    cookie_jar = xhs_cookie_jar_path(url) if platform == "xiaohongshu" else platform_cookie_jar(platform)
+    if platform == "xiaohongshu" and not cookie_jar.is_file() and _redbook_backend(url) == "rednote":
+        legacy_jar = platform_cookie_jar("xiaohongshu")
+        if legacy_jar.is_file():
+            cookie_jar = legacy_jar
     options = {
         "cachedir": False,
         "continuedl": True,
@@ -2773,7 +3534,11 @@ def inspect_with_transparent_core(url: str, platform: str, *, use_cookies=True) 
         raise ArchiveError("transparent_core_invalid", "透明派生核心无法加载。", 69) from exc
     options = {"cachedir": False, "quiet": True, "no_warnings": True, "logger": SilentCookieLogger(),
                "socket_timeout": 12}
-    cookie_jar = platform_cookie_jar(platform)
+    cookie_jar = xhs_cookie_jar_path(url) if platform == "xiaohongshu" else platform_cookie_jar(platform)
+    if platform == "xiaohongshu" and not cookie_jar.is_file() and _redbook_backend(url) == "rednote":
+        legacy_jar = platform_cookie_jar("xiaohongshu")
+        if legacy_jar.is_file():
+            cookie_jar = legacy_jar
     if use_cookies and cookie_jar.is_file():
         options["cookiefile"] = str(cookie_jar)
     try:
@@ -2847,7 +3612,39 @@ def run_background_process(args, **options):
     return subprocess.run(args, **options)
 
 
+_MEDIA_VALIDITY: dict[tuple[str, int, int], bool] = {}
+_MEDIA_VALIDITY_LOCK = threading.Lock()
+
+
+def _media_validity_key(video: Path) -> tuple[str, int, int] | None:
+    try:
+        st = video.stat()
+        return (os.fspath(video.resolve()), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _is_media_valid_cached(video: Path) -> bool:
+    key = _media_validity_key(video)
+    if key is None:
+        return False
+    with _MEDIA_VALIDITY_LOCK:
+        return key in _MEDIA_VALIDITY
+
+
+def _mark_media_valid(video: Path) -> None:
+    key = _media_validity_key(video)
+    if key is None:
+        return
+    with _MEDIA_VALIDITY_LOCK:
+        if len(_MEDIA_VALIDITY) >= 1024 and key not in _MEDIA_VALIDITY:
+            _MEDIA_VALIDITY.pop(next(iter(_MEDIA_VALIDITY)))
+        _MEDIA_VALIDITY[key] = True
+
+
 def ensure_video_readable(video: Path) -> None:
+    if _is_media_valid_cached(video):
+        return
     ffprobe = sibling_executable(require_executable("WECHAT_FFMPEG", "ffmpeg"), "ffprobe")
     result = run_background_process(
         [
@@ -2871,6 +3668,7 @@ def ensure_video_readable(video: Path) -> None:
     )
     if result.returncode or result.stdout.strip() != "video":
         raise ArchiveError("invalid_video", "下载结果不是可读取的视频。", 69)
+    _mark_media_valid(video)
 
 
 def frames_per_second(value):
@@ -2902,6 +3700,7 @@ def probe_video_file(video):
             raise ValueError("missing dimensions")
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise ArchiveError("invalid_video", "视频文件无法确认实际画质。", 69) from exc
+    _mark_media_valid(video)
     return {"width": video_info["width"], "height": video_info["height"],
             "codec": video_info.get("codec_name"), "fps": frames_per_second(video_info.get("avg_frame_rate")),
             "bitrate": positive_number(video_info.get("bit_rate") or (payload.get("format") or {}).get("bit_rate")),
@@ -3025,7 +3824,10 @@ def commit_video(source, target, quality, *, trust_existing=True):
             if not trust_existing:
                 old["unverified_clean_source"] = True
             return old
+    was_valid = _is_media_valid_cached(source) or bool(quality and quality.get("width") and quality.get("height"))
     os.replace(source, target)
+    if was_valid:
+        _mark_media_valid(target)
     return quality
 
 
@@ -3191,7 +3993,27 @@ def resolve_xiaohongshu_url(url: str) -> str:
     return resolve_transparent_core_url(url, "xiaohongshu")
 
 
-_XHS_IMAGE_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="xhs-image")
+_XHS_IMAGE_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="xhs-image")
+_GALLERY_ITEM_POOL = ThreadPoolExecutor(max_workers=12, thread_name_prefix="gallery-item")
+
+
+def _run_bounded_tasks(pool, limit: int, fn, items):
+    items_list = list(items)
+    if len(items_list) <= 1:
+        return [fn(item) for item in items_list]
+    sem = threading.BoundedSemaphore(limit)
+
+    def _runner(item):
+        with sem:
+            return fn(item)
+
+    futures = [pool.submit(copy_context().run, _runner, item) for item in items_list]
+    try:
+        return [future.result() for future in futures]
+    except BaseException:
+        for future in futures:
+            future.cancel()
+        raise
 
 
 def positive_number(value):
@@ -3295,8 +4117,12 @@ def _xhs_cdn_object_matches_cloud_original(url: str, data: bytes, size: tuple[in
 def fetch_xhs_image(originals, alternatives, expected, referer, *, allow_lower=False):
     best = None
     best_rank = None
-    sources = sorted(originals, key=lambda url: xhs_image_source(url) != "cdn_object")
-    for candidate, fallback in [(url, False) for url in sources] + [(url, True) for url in alternatives]:
+    cdn_sources = prefer_image_routes([url for url in originals if xhs_image_source(url) == "cdn_object"])
+    other_sources = prefer_image_routes([url for url in originals if xhs_image_source(url) != "cdn_object"])
+    sources = cdn_sources + other_sources
+    alt_sources = prefer_image_routes(alternatives)
+    for candidate, fallback in [(url, False) for url in sources] + [(url, True) for url in alt_sources]:
+        started = time.monotonic()
         try:
             fetched = fetch_limited(candidate, exact_hosts=XHS_MEDIA_EXACT_HOSTS,
                                     suffixes=XHS_MEDIA_HOST_SUFFIXES, max_bytes=MAX_SOURCE_IMAGE_BYTES,
@@ -3305,7 +4131,12 @@ def fetch_xhs_image(originals, alternatives, expected, referer, *, allow_lower=F
             if media_extension_from_bytes("", "", fetched[0]) == ".bin":
                 continue
             size = image_size(fetched[0])
-        except (ArchiveError, OSError, ValueError):
+            record_image_route(candidate, len(fetched[0]) / max(0.05, time.monotonic() - started))
+        except ArchiveError as exc:
+            if exc.code in {"fetch_failed", "image_incomplete", "network_timeout"}:
+                record_image_route(candidate, 0)
+            continue
+        except (OSError, ValueError):
             continue
         if matches_dimensions(size, expected) and (all(expected) or not fallback):
             return fetched, fallback and not all(expected), size
@@ -3323,6 +4154,23 @@ def fetch_xhs_image(originals, alternatives, expected, referer, *, allow_lower=F
         raise ArchiveError("image_resolution_unavailable",
                            f"作品标注 {expected[0]}×{expected[1]}，目前只能取得 {width}×{height}，已跳过低清图片。", 69)
     return best or (None, False, None)
+
+
+def _mark_xhs_live_source_match(quality: dict, choices: list[dict]) -> dict:
+    if (
+        not quality.get("source_match")
+        and not quality.get("non_highest")
+        and quality.get("width")
+        and quality.get("height")
+    ):
+        advertised = advertised_video_choice(choices, quality)
+        adv_dims = (positive_number(advertised.get("width")), positive_number(advertised.get("height")))
+        adv_br = positive_number(advertised.get("bitrate"))
+        dims_ok = not all(adv_dims) or matches_dimensions((quality["width"], quality["height"]), adv_dims)
+        br_ok = not adv_br or positive_number(quality.get("bitrate")) >= adv_br * 0.90
+        if dims_ok and br_ok:
+            quality["source_match"] = True
+    return quality
 
 
 def finalize_xiaohongshu_image_text(
@@ -3381,25 +4229,27 @@ def finalize_xiaohongshu_image_text(
         candidates.append((originals, [url for url in variants if url not in originals], expected, f"https://{domain}/"))
     manifest["expected_image_count"] = len(candidates) + missing_images
 
-    for start in range(0, len(candidates), 3):
-        futures = [_XHS_IMAGE_POOL.submit(copy_context().run, fetch_xhs_image, *pair, allow_lower=allow_lower)
-                   for pair in candidates[start:start + 3]]
-        for future, (_, _, expected, _) in zip(futures, candidates[start:start + 3]):
-            fetched, using_fallback, size = future.result()
-            if fetched is None:
-                missing_images += 1
-                continue
-            data, content_type, final_url = fetched
-            number = len(staged) + 1
-            basename = f"{prefix}--图{number:03d}" if prefix else f"{number:02d}"
-            target = image_dir / f"{basename}{media_extension_from_bytes(content_type, final_url, data)}"
-            temporary = stage / f"{number:03d}{target.suffix}"
-            atomic_write(temporary, data)
-            report_media_bytes(len(data))
-            origin = xhs_image_source(final_url)
-            effective_expected = (size if not using_fallback and origin == "cdn_object"
-                                  and all(expected) and not matches_dimensions(size, expected) else expected)
-            staged.append((temporary, target, size, origin, using_fallback, effective_expected))
+    results = _run_bounded_tasks(
+        _XHS_IMAGE_POOL,
+        6,
+        lambda pair: fetch_xhs_image(*pair, allow_lower=allow_lower),
+        candidates,
+    )
+    for (fetched, using_fallback, size), (_, _, expected, _) in zip(results, candidates):
+        if fetched is None:
+            missing_images += 1
+            continue
+        data, content_type, final_url = fetched
+        number = len(staged) + 1
+        basename = f"{prefix}--图{number:03d}" if prefix else f"{number:02d}"
+        target = image_dir / f"{basename}{media_extension_from_bytes(content_type, final_url, data)}"
+        temporary = stage / f"{number:03d}{target.suffix}"
+        atomic_write(temporary, data)
+        report_media_bytes(len(data))
+        origin = xhs_image_source(final_url)
+        effective_expected = (size if not using_fallback and origin == "cdn_object"
+                              and all(expected) and not matches_dimensions(size, expected) else expected)
+        staged.append((temporary, target, size, origin, using_fallback, effective_expected))
     if not staged:
         raise ArchiveError("image_missing", "小红书图文没有可归档配图。", 69)
     if missing_images:
@@ -3420,17 +4270,26 @@ def finalize_xiaohongshu_image_text(
     expected_live_motion_count = sum(bool(group) for group in live_groups[:MAX_MEDIA_ITEMS])
     manifest["expected_live_motion_count"] = expected_live_motion_count
     write_json(manifest_path, manifest)
-    for index, live_group in enumerate(live_groups[:MAX_MEDIA_ITEMS], start=1):
+
+    def _download_xhs_live_item(indexed_group):
+        index, live_group = indexed_group
         motion = output_dir / (f"{prefix}--实况{index:03d}.mp4" if prefix else f"动态照片-{index:02d}.mp4")
         temporary = stage / f"live-{index:03d}.mp4"
         try:
             choices = motion_variants[index - 1] if index <= len(motion_variants) else [{"urls": live_group}]
-            quality = download_best_video(choices, temporary, canonical, _download_xhs_video, allow_lower=allow_lower)
+            quality = _mark_xhs_live_source_match(
+                download_best_video(choices, temporary, canonical, _download_xhs_video, allow_lower=allow_lower),
+                choices,
+            )
         except ArchiveError as exc:
             if exc.code == "video_resolution_unavailable":
                 raise
             raise ArchiveError("live_photo_incomplete", "小红书 Live 图的动态视频不可用。", 69) from exc
-        staged_live.append((temporary, motion, quality))
+        return (temporary, motion, quality)
+
+    staged_live.extend(
+        _run_bounded_tasks(_GALLERY_ITEM_POOL, 3, _download_xhs_live_item, enumerate(live_groups[:MAX_MEDIA_ITEMS], start=1))
+    )
     for temporary, target, size, source_quality, using_fallback, expected in staged:
         kept, size, retained = commit_image(temporary, target, size)
         if retained:
@@ -3441,7 +4300,7 @@ def finalize_xiaohongshu_image_text(
         image_outputs.append({**output_record(root, kept, "image"), "width": size[0], "height": size[1],
                               "source_quality": source_quality, "retained_existing": retained,
                               "source_match": not retained and not using_fallback and source_quality == "cdn_object"
-                              and (not all(expected) or source_dimensions_match(size, expected))})
+                              and (not all(expected) or matches_dimensions(size, expected))})
     for temporary, motion, quality in staged_live:
         quality = commit_video(temporary, motion, quality)
         live_outputs.append({**output_record(root, motion, "live_photo_motion"), **quality})
@@ -3511,19 +4370,28 @@ def xhs_work_source(manifest):
     resolved_url = resolve_xiaohongshu_url(str(manifest["source"]))
     if manifest.get("guest_only"):
         return resolved_url, ""
-    if manifest.get("xiaohongshu_backend") == "rednote":
-        resolved_url = _redbook_note_url(resolved_url, "rednote")
+    url_backend = _redbook_backend(resolved_url)
+    explicit_backend = manifest.get("xiaohongshu_backend")
+    backend = explicit_backend if explicit_backend in {"xhs", "rednote"} else url_backend
+    if explicit_backend in {"xhs", "rednote"}:
+        try:
+            resolved_url = _redbook_note_url(resolved_url, backend)
+        except ArchiveError:
+            pass
     # Creator children inherit the browser used for the authenticated full
     # inventory.  Older manifests may not have that field; Firefox is a safe
-    # local fallback when its XHS session is present.
+    # local fallback when its XHS/RedNote session is present.
     browser = str(
         manifest.get("xiaohongshu_browser")
         or (manifest.get("creator") or {}).get("browser")
         or os.environ.get("WECHAT_XHS_CREATOR_BROWSER")
         or ""
     ).strip().lower()
-    if browser not in {"firefox", "chrome"} and _redbook_cookie_file("firefox", _redbook_backend(resolved_url)):
-        browser = "firefox"
+    if browser not in {"builtin", "firefox", "chrome", "edge"}:
+        if _resolve_xhs_cookie_file("builtin", backend):
+            browser = "builtin"
+        elif _resolve_xhs_cookie_file("firefox", backend):
+            browser = "firefox"
     return resolved_url, browser
 
 
@@ -3593,6 +4461,628 @@ def process_xiaohongshu(manifest: dict, manifest_path: Path, root: Path) -> dict
         if direct_error is not None:
             raise direct_error
         raise
+
+
+BILI_MEDIA_EXACT_HOSTS = {"i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com", "s1.hdslb.com"}
+BILI_MEDIA_HOST_SUFFIXES = (".hdslb.com",)
+_BILI_MIXIN_KEY_ENC_TAB = (
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+    33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
+    61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11,
+    36, 20, 34, 44, 52,
+)
+_BILI_CACHE_LOCK = threading.Lock()
+_BILI_WBI_CACHE: dict[str, object] = {"key": "", "ts": 0.0}
+_BILI_GUEST_CACHE: dict[str, object] = {"b3": "", "b4": "", "b_nut": "", "ts": 0.0}
+
+
+def _bili_safe_media_url(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    try:
+        parsed = _split_url(raw)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme not in {"http", "https"} or not host:
+            return ""
+        if not host_allowed(host, BILI_MEDIA_EXACT_HOSTS, BILI_MEDIA_HOST_SUFFIXES):
+            return ""
+        return urlunsplit(("https", parsed.netloc, parsed.path, parsed.query, ""))
+    except Exception:
+        return ""
+
+
+def _bili_has_login_cookie(jar) -> bool:
+    if jar is None:
+        return False
+    for cookie in jar:
+        dom = (cookie.domain or "").lower()
+        if "bilibili.com" in dom and cookie.name == "SESSDATA" and str(cookie.value or "").strip():
+            return True
+    return False
+
+
+def _bili_load_cookie_jar(cookie_jar=None, *, guest_only: bool = False):
+    """Guest-first cookie loader: never fails when logged out; uses SESSDATA if available."""
+    if guest_only:
+        return http.cookiejar.CookieJar(), False
+    if cookie_jar is not None:
+        return cookie_jar, _bili_has_login_cookie(cookie_jar)
+    jar_path = platform_cookie_jar("bilibili")
+    if jar_path.is_file():
+        jar = http.cookiejar.MozillaCookieJar(str(jar_path))
+        try:
+            jar.load(ignore_discard=True, ignore_expires=True)
+            return jar, _bili_has_login_cookie(jar)
+        except (OSError, http.cookiejar.LoadError):
+            pass
+    return http.cookiejar.CookieJar(), False
+
+
+def _bili_dm_params() -> dict[str, str]:
+    import base64
+    import random
+    import string
+    rnd_w = random.randint(10, 110)
+    rnd_o = random.randint(10, 480)
+    return {
+        "dm_img_list": "[]",
+        "dm_img_str": base64.b64encode("".join(random.choices(string.ascii_letters + string.digits, k=28)).encode()).decode().rstrip("="),
+        "dm_cover_img_str": base64.b64encode("".join(random.choices(string.ascii_letters + string.digits, k=48)).encode()).decode().rstrip("="),
+        "dm_img_inter": json.dumps({
+            "ds": [],
+            "wh": [2 * 1920 + 2 * 1080 + 3 * rnd_w, 4 * 1920 - 1080 + rnd_w, rnd_w],
+            "of": [3 * 20 + 2 * 10 + rnd_o, 4 * 20 - 4 * 10 + 2 * rnd_o, rnd_o],
+        }, separators=(",", ":")),
+    }
+
+
+def _bili_cookie_header(jar, guest_vals: dict[str, str]) -> str:
+    merged: dict[str, str] = {}
+    if guest_vals.get("b3"):
+        merged["buvid3"] = guest_vals["b3"]
+    if guest_vals.get("b4"):
+        merged["buvid4"] = guest_vals["b4"]
+    if guest_vals.get("b_nut"):
+        merged["b_nut"] = guest_vals["b_nut"]
+    if jar is not None:
+        for cookie in jar:
+            dom = (cookie.domain or "").lower()
+            if ("bilibili.com" in dom or not dom) and cookie.name and cookie.value:
+                merged[str(cookie.name)] = str(cookie.value)
+    return "; ".join(f"{k}={v}" for k, v in merged.items())
+
+
+def _bili_ensure_guest_buvid(opener) -> dict[str, str]:
+    now = time.monotonic()
+    with _BILI_CACHE_LOCK:
+        if _BILI_GUEST_CACHE.get("b3") and now - float(_BILI_GUEST_CACHE.get("ts") or 0.0) < 1800:
+            return {
+                "b3": str(_BILI_GUEST_CACHE["b3"]),
+                "b4": str(_BILI_GUEST_CACHE["b4"]),
+                "b_nut": str(_BILI_GUEST_CACHE["b_nut"]),
+            }
+    b3, b4, b_nut = "", "", str(int(time.time()))
+    try:
+        req = Request(
+            "https://api.bilibili.com/x/frontend/finger/spi",
+            headers={
+                "User-Agent": DOUYIN_USER_AGENT,
+                "Referer": "https://www.bilibili.com/",
+                "Origin": "https://www.bilibili.com",
+                "Accept": "application/json, text/plain, */*",
+            },
+        )
+        with opener.open(req, timeout=operation_wait(12)) as resp:
+            payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+            data = payload.get("data") or {}
+            b3 = str(data.get("b_3") or "").strip()
+            b4 = str(data.get("b_4") or "").strip()
+    except Exception:
+        pass
+    if b3:
+        with _BILI_CACHE_LOCK:
+            _BILI_GUEST_CACHE.update({"b3": b3, "b4": b4, "b_nut": b_nut, "ts": now})
+    return {"b3": b3, "b4": b4, "b_nut": b_nut}
+
+
+def _bili_get_wbi_key(opener, cookie_header: str) -> str:
+    now = time.monotonic()
+    with _BILI_CACHE_LOCK:
+        if _BILI_WBI_CACHE.get("key") and now - float(_BILI_WBI_CACHE.get("ts") or 0.0) < 600:
+            return str(_BILI_WBI_CACHE["key"])
+    headers = {
+        "User-Agent": DOUYIN_USER_AGENT,
+        "Referer": "https://www.bilibili.com/",
+        "Origin": "https://www.bilibili.com",
+        "Accept": "application/json, text/plain, */*",
+    }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    req = Request("https://api.bilibili.com/x/web-interface/nav", headers=headers)
+    try:
+        with opener.open(req, timeout=operation_wait(12)) as resp:
+            payload = json.loads(resp.read(512 * 1024).decode("utf-8", errors="replace"))
+    except Exception as exc:
+        raise ArchiveError("bilibili_wbi_failed", "无法获取 B 站公开签名密钥，请稍后重试。", 69) from exc
+    wbi_img = ((payload.get("data") or {}).get("wbi_img")) or {}
+    img_key = str(wbi_img.get("img_url") or "").rpartition("/")[2].partition(".")[0]
+    sub_key = str(wbi_img.get("sub_url") or "").rpartition("/")[2].partition(".")[0]
+    raw = img_key + sub_key
+    if len(raw) < 64:
+        raise ArchiveError("bilibili_wbi_failed", "B 站签名密钥格式无效。", 69)
+    mixin = "".join(raw[i] for i in _BILI_MIXIN_KEY_ENC_TAB)[:32]
+    with _BILI_CACHE_LOCK:
+        _BILI_WBI_CACHE.update({"key": mixin, "ts": now})
+    return mixin
+
+
+def _bili_sign_wbi(params: dict, mixin_key: str) -> dict[str, str]:
+    signed = dict(params)
+    signed["wts"] = str(int(time.time()))
+    cleaned = {
+        str(k): "".join(ch for ch in str(v) if ch not in "!'()*")
+        for k, v in sorted(signed.items())
+    }
+    query_str = urlencode(cleaned)
+    cleaned["w_rid"] = hashlib.md5((query_str + mixin_key).encode("utf-8")).hexdigest()
+    return cleaned
+
+
+def _bili_api_get(opener, cookie_header: str, path: str, query: dict, *, referer: str = "https://www.bilibili.com/", sign_wbi: bool = False) -> dict:
+    assert_public_dns("api.bilibili.com")
+    params = dict(query)
+    if sign_wbi:
+        mixin = _bili_get_wbi_key(opener, cookie_header)
+        params = _bili_sign_wbi(params, mixin)
+    url = "https://api.bilibili.com" + path + "?" + urlencode(params)
+    headers = {
+        "User-Agent": DOUYIN_USER_AGENT,
+        "Referer": referer,
+        "Origin": "https://space.bilibili.com" if "space.bilibili.com" in referer else "https://www.bilibili.com",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Sec-Ch-Ua": '"Chromium";v="131", "Not_A Brand";v="24"',
+        "Sec-Ch-Ua-Mobile": "?0",
+        "Sec-Ch-Ua-Platform": '"Windows"',
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-site",
+    }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    last_err = None
+    for attempt in range(2):
+        try:
+            with opener.open(Request(url, headers=headers), timeout=operation_wait(18)) as resp:
+                raw = resp.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                raise ArchiveError("response_too_large", "B 站接口响应过大。", 69)
+            payload = json.loads(raw.decode("utf-8", errors="replace"))
+            break
+        except HTTPError as exc:
+            if exc.code == 412:
+                raise ArchiveError("bilibili_rate_limited", "B站访问触发风控（HTTP 412），请确认网络状况或稍后重试。", 69) from exc
+            if exc.code in {401, 403}:
+                raise ArchiveError("reauthentication_required", "B站登录态已失效，请重新登录或使用免登录盘点。", 69) from exc
+            raise ArchiveError("bilibili_api_failed", f"读取 B 站数据失败（HTTP {exc.code}）。", 69) from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            last_err = exc
+            if attempt == 0:
+                time.sleep(min(0.4, operation_wait(0.4)))
+                continue
+            raise ArchiveError("bilibili_network_error", "连接 B 站失败或超时，请确认网络状况后重试。", 69) from exc
+        except json.JSONDecodeError as exc:
+            raise ArchiveError("bilibili_api_invalid", "B 站接口返回了非 JSON 响应。", 69) from exc
+    code = payload.get("code")
+    if code in {-352, -401, -412}:
+        raise ArchiveError("bilibili_rate_limited", f"B站访问触发风控（code {code}），请稍后重试或登录 B 站后再盘点。", 69)
+    if code == -404:
+        raise ArchiveError("bilibili_not_found", "找不到该 B 站 UP 主或视频，请检查链接是否正确。", 69)
+    if code != 0:
+        raise ArchiveError("bilibili_api_failed", f"B 站接口返回失败（code {code}）。", 69)
+    return payload.get("data") or {}
+
+
+def bilibili_json(path: str, query: dict) -> dict:
+    referer = f"https://space.bilibili.com/{query['mid']}/" if query.get("mid") else "https://www.bilibili.com/"
+    data, content_type, _ = fetch_limited(
+        "https://api.bilibili.com" + path + "?" + urlencode(query),
+        exact_hosts={"api.bilibili.com"},
+        max_bytes=4 * 1024 * 1024,
+        headers={"User-Agent": DOUYIN_USER_AGENT, "Referer": referer},
+    )
+    if content_type not in {"application/json", "text/json", "text/plain"}:
+        raise ArchiveError("bilibili_api_invalid", "B站运行时接口没有返回 JSON。", 69)
+    try:
+        payload = json.loads(data)
+    except json.JSONDecodeError as exc:
+        raise ArchiveError("bilibili_api_invalid", "B站运行时接口响应无效。", 69) from exc
+    if payload.get("code") != 0:
+        raise ArchiveError("bilibili_api_failed", "B站运行时接口返回失败。", 69)
+    return payload.get("data") or {}
+
+
+def bilibili_creator_collections(creator_id: str) -> list[dict]:
+    collections = []
+    seen_season_ids = set()
+    page_number = 1
+    listed = 0
+    while True:
+        data = bilibili_json(
+            "/x/polymer/web-space/seasons_series_list",
+            {"mid": creator_id, "page_num": page_number, "page_size": 20},
+        )
+        items_lists = data.get("items_lists") or {}
+        seasons = items_lists.get("seasons_list") or []
+        listed += len(seasons) + len(items_lists.get("series_list") or [])
+        for season in seasons:
+            metadata = season.get("meta") or {}
+            season_id = str(metadata.get("season_id") or "")
+            if not season_id or season_id in seen_season_ids:
+                continue
+            seen_season_ids.add(season_id)
+            item_ids = []
+            archive_page = 1
+            while True:
+                archive_data = bilibili_json(
+                    "/x/polymer/web-space/seasons_archives_list",
+                    {
+                        "mid": creator_id,
+                        "season_id": season_id,
+                        "sort_reverse": "false",
+                        "page_num": archive_page,
+                        "page_size": 30,
+                    },
+                )
+                archives = archive_data.get("archives") or []
+                item_ids.extend(
+                    str(archive["bvid"])
+                    for archive in archives
+                    if re.fullmatch(r"BV[0-9A-Za-z]{10}", str(archive.get("bvid") or ""))
+                )
+                total = int((archive_data.get("page") or {}).get("total") or 0)
+                if len(item_ids) >= total:
+                    break
+                if not archives or archive_page >= 100:
+                    raise ArchiveError("bilibili_collection_cursor_invalid", "B站合集分页没有继续前进。", 69)
+                archive_page += 1
+            item_ids = list(dict.fromkeys(item_ids))
+            collections.append(
+                {
+                    "id": season_id,
+                    "name": str(metadata.get("name") or "未命名合集"),
+                    "available": len(item_ids),
+                    "item_ids": item_ids,
+                }
+            )
+        page = items_lists.get("page") or {}
+        total = int(page.get("total") or listed)
+        if listed >= total:
+            break
+        if (not seasons and not items_lists.get("series_list")) or page_number >= 100:
+            raise ArchiveError("bilibili_collection_cursor_invalid", "B站合集列表分页没有继续前进。", 69)
+        page_number += 1
+    return collections
+
+
+def _bili_extract_mid_from_url(url: str) -> str:
+    parsed = _split_url(url)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.rstrip("/")
+    if host == "space.bilibili.com":
+        m = re.match(r"^/(\d+)(?:/|$)", path)
+        if m:
+            return m.group(1)
+    if host == "m.bilibili.com":
+        m = re.match(r"^/space/(\d+)(?:/|$)", path)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def bilibili_creator_inventory(
+    url: str,
+    *,
+    cookie_jar=None,
+    guest_only: bool = False,
+    include_profile: bool = True,
+    known_ids=(),
+) -> tuple[dict, list[dict], list[dict]]:
+    resolved = resolve_transparent_core_url(url, "bilibili")
+    jar, logged_in = _bili_load_cookie_jar(cookie_jar, guest_only=guest_only)
+    opener = build_opener(SafeRedirectHandler({"api.bilibili.com", "www.bilibili.com", "space.bilibili.com"}, (".bilibili.com",)))
+    guest_vals = _bili_ensure_guest_buvid(opener)
+    cookie_header = _bili_cookie_header(jar, guest_vals)
+
+    creator_id = _bili_extract_mid_from_url(resolved)
+    creator_name = ""
+    creator_avatar = ""
+    creator_bio = ""
+
+    if not creator_id:
+        match = re.search(r"BV[0-9A-Za-z]{10}", resolved)
+        if not match:
+            raise ArchiveError("bilibili_id_missing", "B站链接没有解析出 UP 主 UID 或作品 BV 号。", 69)
+        try:
+            view = _bili_api_get(opener, cookie_header, "/x/web-interface/view", {"bvid": match.group(0)})
+        except ArchiveError:
+            view = bilibili_json("/x/web-interface/view", {"bvid": match.group(0)})
+        owner = view.get("owner") or {}
+        creator_id = str(owner.get("mid") or "").strip()
+        creator_name = str(owner.get("name") or "").strip()
+        creator_avatar = _bili_safe_media_url(owner.get("face"))
+        if not creator_id:
+            raise ArchiveError("bilibili_creator_missing", "B站作品没有返回 UP 主标识。", 69)
+
+    referer = f"https://space.bilibili.com/{creator_id}/video"
+    profile_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bili-profile") if include_profile else None
+    card_future = None
+    collections_future = None
+    if profile_executor is not None:
+        if not creator_name or not creator_avatar:
+            def _fetch_bili_card():
+                card_opener = build_opener(SafeRedirectHandler({"api.bilibili.com", "www.bilibili.com"}, (".bilibili.com",)))
+                return _bili_api_get(
+                    card_opener,
+                    cookie_header,
+                    "/x/web-interface/card",
+                    {"mid": creator_id},
+                    referer=f"https://space.bilibili.com/{creator_id}/",
+                )
+
+            card_future = profile_executor.submit(copy_context().run, _fetch_bili_card)
+        collections_future = profile_executor.submit(copy_context().run, bilibili_creator_collections, creator_id)
+
+    known = {str(x) for x in known_ids if x}
+    items: list[dict] = []
+    seen_bvids: set[str] = set()
+    inventory_complete = False
+    direct_error: ArchiveError | None = None
+    collections: list[dict] = []
+    collections_status = "unavailable"
+    try:
+        # Primary route: direct Bilibili WBI arc/search (guest-first with buvid3/buvid4 + optional SESSDATA)
+        try:
+            pn = 1
+            ps = 30
+            max_pages = 30
+            while pn <= max_pages:
+                if pn > 1:
+                    operation_wait()
+                    time.sleep(min(0.15, operation_wait(0.15)))
+                query = {
+                    "mid": creator_id,
+                    "ps": ps,
+                    "tid": 0,
+                    "pn": pn,
+                    "keyword": "",
+                    "order": "pubdate",
+                    "platform": "web",
+                    "web_location": "333.1387",
+                    "order_avoided": "true",
+                    "special_type": "",
+                    "index": 0,
+                    **_bili_dm_params(),
+                }
+                data = _bili_api_get(opener, cookie_header, "/x/space/wbi/arc/search", query, referer=referer, sign_wbi=True)
+                vlist = ((data.get("list") or {}).get("vlist")) or []
+                page_info = data.get("page") or {}
+                total = int(page_info.get("count") or 0)
+                hit_known = False
+                added_in_page = 0
+                for entry in vlist:
+                    if not isinstance(entry, dict):
+                        continue
+                    bvid = str(entry.get("bvid") or "").strip()
+                    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+                        continue
+                    if known and bvid in known:
+                        hit_known = True
+                        continue
+                    if bvid in seen_bvids:
+                        continue
+                    seen_bvids.add(bvid)
+                    added_in_page += 1
+                    if not creator_name and entry.get("author"):
+                        creator_name = str(entry.get("author") or "").strip()
+                    pic = _bili_safe_media_url(entry.get("pic"))
+                    items.append({
+                        "id": bvid,
+                        "url": f"https://www.bilibili.com/video/{bvid}/",
+                        "title": str(entry.get("title") or "未命名视频").strip(),
+                        "published_at": entry.get("created") or None,
+                        "media_kind": "video",
+                        "media_item_count": 1,
+                        "preview_urls": [pic] if pic else [],
+                        "guest_only": bool(guest_only),
+                        "child_job_id": None,
+                    })
+                if hit_known or not vlist or added_in_page == 0 or (total and len(seen_bvids) >= total) or len(vlist) < ps:
+                    inventory_complete = True
+                    break
+                pn += 1
+        except TimeoutError:
+            if items:
+                inventory_complete = False
+            else:
+                raise
+        except ArchiveError as exc:
+            if items:
+                inventory_complete = False
+            else:
+                direct_error = exc
+
+        # Fallback route 2: Bilibili public seasons_series API (works reliably for guests even when wbi/arc/search hits 412)
+        if not items and direct_error is not None:
+            try:
+                ss_data = _bili_api_get(
+                    opener,
+                    cookie_header,
+                    "/x/polymer/web-space/home/seasons_series",
+                    {"mid": creator_id, "page_num": "1", "page_size": "20"},
+                    referer=referer,
+                    sign_wbi=False,
+                )
+                items_lists = ss_data.get("items_lists") or {}
+                seasons = list(items_lists.get("seasons_list") or [])
+                series = list(items_lists.get("series_list") or [])
+                archive_entries: list[dict] = []
+                for bucket in (*seasons, *series):
+                    if isinstance(bucket, dict):
+                        archive_entries.extend(bucket.get("archives") or [])
+                season_ids = [
+                    str(((season.get("meta") or {}).get("season_id")) or "").strip()
+                    for season in seasons[:6]
+                    if isinstance(season, dict)
+                ]
+                season_ids = [sid for sid in season_ids if sid]
+                if season_ids:
+                    def _fetch_season_archives(sid):
+                        try:
+                            s_opener = build_opener(SafeRedirectHandler({"api.bilibili.com", "www.bilibili.com"}, (".bilibili.com",)))
+                            s_resp = _bili_api_get(
+                                s_opener,
+                                cookie_header,
+                                "/x/polymer/web-space/seasons_archives_list",
+                                {"mid": creator_id, "season_id": sid, "page_num": "1", "page_size": "30"},
+                                referer=referer,
+                                sign_wbi=False,
+                            )
+                            return s_resp.get("archives") or []
+                        except ArchiveError:
+                            return []
+
+                    with ThreadPoolExecutor(max_workers=min(4, len(season_ids)), thread_name_prefix="bili-season") as season_pool:
+                        for batch_entries in season_pool.map(lambda s: copy_context().run(_fetch_season_archives, s), season_ids):
+                            archive_entries.extend(batch_entries)
+                for entry in archive_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    bvid = str(entry.get("bvid") or "").strip()
+                    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid) or bvid in seen_bvids:
+                        continue
+                    if known and bvid in known:
+                        continue
+                    seen_bvids.add(bvid)
+                    pic = _bili_safe_media_url(entry.get("pic"))
+                    items.append({
+                        "id": bvid,
+                        "url": f"https://www.bilibili.com/video/{bvid}/",
+                        "title": str(entry.get("title") or "未命名视频").strip(),
+                        "published_at": entry.get("pubdate") or entry.get("ctime") or None,
+                        "media_kind": "video",
+                        "media_item_count": 1,
+                        "preview_urls": [pic] if pic else [],
+                        "guest_only": bool(guest_only),
+                        "child_job_id": None,
+                    })
+                if items:
+                    items.sort(key=lambda row: int(row.get("published_at") or 0), reverse=True)
+                    inventory_complete = False
+            except ArchiveError:
+                pass
+
+        # Fallback route 3: transparent core (yt-dlp BilibiliSpaceVideoIE)
+        if not items and direct_error is not None:
+            core = transparent_core_root()
+            sys.path.insert(0, str(core))
+            try:
+                from yt_dlp import YoutubeDL  # type: ignore[import-not-found]
+                from yt_dlp.utils import DownloadError  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise direct_error from exc
+            options = {"cachedir": False, "extract_flat": True, "quiet": True, "no_warnings": True, "logger": SilentCookieLogger()}
+            cookie_path = platform_cookie_jar("bilibili")
+            if not guest_only and logged_in and cookie_path.is_file():
+                options["cookiefile"] = str(cookie_path)
+            try:
+                with YoutubeDL(options) as downloader:
+                    playlist = downloader.extract_info(referer, download=False)
+            except DownloadError as exc:
+                message = str(exc).lower()
+                if "412" in message or "blocked" in message or "rejected" in message or "352" in message:
+                    if not logged_in:
+                        raise ArchiveError(
+                            "bilibili_rate_limited",
+                            "B站免登录访问触发风控（HTTP 412），请确认网络状况后重试，或在浏览器登录 B 站后再盘点（同时可解锁 1080P）。",
+                            69,
+                        ) from exc
+                    raise ArchiveError("bilibili_rate_limited", "B站作者列表触发风控（HTTP 412），请确认网络状况或稍后重试。", 69) from exc
+                if transparent_core_needs_login(exc):
+                    raise ArchiveError("reauthentication_required", "B站登录态缺失或已失效，请重新登录或使用免登录盘点。", 69) from exc
+                raise direct_error from exc
+            for entry in (playlist or {}).get("entries") or []:
+                content_id = str(entry.get("id") or "")
+                if not re.fullmatch(r"BV[0-9A-Za-z]{10}", content_id) or content_id in seen_bvids:
+                    continue
+                seen_bvids.add(content_id)
+                if not creator_name and entry.get("uploader"):
+                    creator_name = str(entry.get("uploader") or "").strip()
+                thumb = _bili_safe_media_url(entry.get("thumbnail"))
+                items.append({
+                    "id": content_id,
+                    "url": f"https://www.bilibili.com/video/{content_id}/",
+                    "title": str(entry.get("title") or "未命名视频").strip(),
+                    "published_at": entry.get("timestamp") or entry.get("release_timestamp"),
+                    "media_kind": "video",
+                    "media_item_count": 1,
+                    "preview_urls": [thumb] if thumb else [],
+                    "guest_only": bool(guest_only),
+                    "child_job_id": None,
+                })
+            inventory_complete = True
+
+        if card_future is not None:
+            try:
+                card_data = card_future.result()
+                card = card_data.get("card") or {}
+                creator_name = str(card.get("name") or creator_name).strip()
+                creator_avatar = _bili_safe_media_url(card.get("face")) or creator_avatar
+                creator_bio = str(card.get("sign") or creator_bio).strip()
+            except ArchiveError:
+                pass
+        if collections_future is not None:
+            if include_profile and items:
+                try:
+                    collections = collections_future.result()
+                    collections_status = "ready"
+                except (ArchiveError, TimeoutError):
+                    collections = []
+                    collections_status = "unavailable"
+            else:
+                collections_future.cancel()
+    finally:
+        if profile_executor is not None:
+            profile_executor.shutdown(wait=False, cancel_futures=True)
+    available_ids = {item["id"] for item in items}
+    for collection in collections:
+        collection["item_ids"] = [content_id for content_id in collection["item_ids"] if content_id in available_ids]
+        collection["available"] = len(collection["item_ids"])
+    memberships: dict[str, list[str]] = {}
+    for collection in collections:
+        for content_id in collection["item_ids"]:
+            memberships.setdefault(content_id, []).append(collection["id"])
+    for item in items:
+        item["collection_ids"] = memberships.get(item["id"], [])
+    return (
+        {
+            "id": creator_id,
+            "user_id": creator_id,
+            "name": creator_name or f"UP主{creator_id}",
+            "account": creator_id,
+            "bio": creator_bio,
+            "avatar": creator_avatar,
+            "url": referer,
+            "inventory_complete": inventory_complete,
+            "access": "session" if (logged_in and not guest_only) else "public",
+            "collections_status": collections_status,
+        },
+        items,
+        collections,
+    )
 
 
 def _douyin_url_list(value: object) -> list[str]:
@@ -3875,78 +5365,91 @@ def douyin_creator_inventory(url: str, *, cookie_jar=None, include_profile=True,
     referer = f"https://www.douyin.com/user/{creator_id}"
     common = {"device_platform": "webapp", "aid": "6383", "channel": "channel_pc_web",
               "sec_user_id": creator_id, "version_code": "170400", "version_name": "17.4.0", "pc_client_type": 1}
-    if include_profile:
-        try:
-            details = _read_douyin_response_once(opener, douyin_api_request(
+    profile_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="douyin-profile") if include_profile else None
+    profile_future = None
+    if profile_executor is not None:
+        def _fetch_douyin_profile():
+            p_opener = build_opener(HTTPCookieProcessor(jar))
+            details = _read_douyin_response_once(p_opener, douyin_api_request(
                 "https://www.douyin.com/aweme/v1/web/user/profile/other/", common, jar, referer), "作者资料")
             if details.get("status_code") == 0:
-                creator_profile = douyin_author_fields(details.get("user"), creator_id)
-        except ArchiveError as exc:
-            logging.info("douyin profile unavailable code=%s", exc.code)
-    while True:
-        query = {
-            "device_platform": "webapp",
-            "aid": "6383",
-            "channel": "channel_pc_web",
-            "sec_user_id": creator_id,
-            "max_cursor": cursor,
-            "count": 18,
-            "publish_video_strategy_type": 2,
-            "locate_query": "false",
-            "pc_client_type": 1,
-            "version_code": "170400",
-            "version_name": "17.4.0",
-            "cookie_enabled": "true",
-            "browser_language": "zh-CN",
-            "browser_platform": "Win32" if os.name == "nt" else "MacIntel",
-            "browser_name": "Chrome",
-            "platform": "PC",
-        }
-        payload = read_douyin_response(opener, lambda: douyin_api_request(
-            "https://www.douyin.com/aweme/v1/web/aweme/post/", query, jar, referer), "作者作品列表")
-        if payload.get("status_code") != 0:
-            raise ArchiveError("reauthentication_required", "抖音登录态已失效或触发平台验证。", 69)
-        posts = payload.get("aweme_list") or []
-        for aweme in posts:
-            if not isinstance(aweme, dict):
-                continue
-            if len(creator_profile) < 5:
-                for key, value in douyin_author_fields(aweme.get("author"), creator_id).items():
-                    creator_profile.setdefault(key, value)
-            content_id = str(aweme.get("aweme_id") or "")
-            if content_id in known:
-                continue
-            if known:
-                if content_id and content_id not in seen_ids:
+                return douyin_author_fields(details.get("user"), creator_id)
+            return {}
+
+        profile_future = profile_executor.submit(copy_context().run, _fetch_douyin_profile)
+    try:
+        while True:
+            query = {
+                "device_platform": "webapp",
+                "aid": "6383",
+                "channel": "channel_pc_web",
+                "sec_user_id": creator_id,
+                "max_cursor": cursor,
+                "count": 18,
+                "publish_video_strategy_type": 2,
+                "locate_query": "false",
+                "pc_client_type": 1,
+                "version_code": "170400",
+                "version_name": "17.4.0",
+                "cookie_enabled": "true",
+                "browser_language": "zh-CN",
+                "browser_platform": "Win32" if os.name == "nt" else "MacIntel",
+                "browser_name": "Chrome",
+                "platform": "PC",
+            }
+            payload = read_douyin_response(opener, lambda: douyin_api_request(
+                "https://www.douyin.com/aweme/v1/web/aweme/post/", query, jar, referer), "作者作品列表")
+            if payload.get("status_code") != 0:
+                raise ArchiveError("reauthentication_required", "抖音登录态已失效或触发平台验证。", 69)
+            posts = payload.get("aweme_list") or []
+            for aweme in posts:
+                if not isinstance(aweme, dict):
+                    continue
+                if len(creator_profile) < 5:
+                    for key, value in douyin_author_fields(aweme.get("author"), creator_id).items():
+                        creator_profile.setdefault(key, value)
+                content_id = str(aweme.get("aweme_id") or "")
+                if content_id in known:
+                    continue
+                if known:
+                    if content_id and content_id not in seen_ids:
+                        seen_ids.add(content_id)
+                        items.append({"id": content_id, "published_at": aweme.get("create_time")})
+                    continue
+                media = douyin_aweme_media(aweme)
+                if media and content_id and content_id not in seen_ids:
                     seen_ids.add(content_id)
-                    items.append({"id": content_id, "published_at": aweme.get("create_time")})
-                continue
-            media = douyin_aweme_media(aweme)
-            if media and content_id and content_id not in seen_ids:
-                seen_ids.add(content_id)
-                items.append(
-                    {
-                        "id": content_id,
-                        "url": f"https://www.douyin.com/video/{content_id}",
-                        "title": str((aweme.get("desc") or "未命名作品")).strip(),
-                        "published_at": aweme.get("create_time"),
-                        "media_kind": media["kind"],
-                        "media_item_count": media["item_count"],
-                        "douyin_media": media,
-                        "preview_urls": douyin_aweme_preview_urls(aweme),
-                        "child_job_id": None,
-                    }
-                )
-        if known:
-            ids = [str(post.get("aweme_id") or "") for post in posts if isinstance(post, dict)]
-            known_pages = known_pages + 1 if ids and all(post_id in known for post_id in ids) else 0
-        if not payload.get("has_more") or known_pages >= 2:
-            break
-        next_cursor = int(payload.get("max_cursor") or 0)
-        if not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
-            raise ArchiveError("douyin_cursor_invalid", "抖音作者分页游标没有前进。", 69)
-        seen_cursors.add(cursor)
-        cursor = next_cursor
+                    items.append(
+                        {
+                            "id": content_id,
+                            "url": f"https://www.douyin.com/video/{content_id}",
+                            "title": str((aweme.get("desc") or "未命名作品")).strip(),
+                            "published_at": aweme.get("create_time"),
+                            "media_kind": media["kind"],
+                            "media_item_count": media["item_count"],
+                            "douyin_media": media,
+                            "preview_urls": douyin_aweme_preview_urls(aweme),
+                            "child_job_id": None,
+                        }
+                    )
+            if known:
+                ids = [str(post.get("aweme_id") or "") for post in posts if isinstance(post, dict)]
+                known_pages = known_pages + 1 if ids and all(post_id in known for post_id in ids) else 0
+            if not payload.get("has_more") or known_pages >= 2:
+                break
+            next_cursor = int(payload.get("max_cursor") or 0)
+            if not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
+                raise ArchiveError("douyin_cursor_invalid", "抖音作者分页游标没有前进。", 69)
+            seen_cursors.add(cursor)
+            cursor = next_cursor
+        if profile_future is not None:
+            try:
+                creator_profile.update(profile_future.result())
+            except ArchiveError as exc:
+                logging.info("douyin profile unavailable code=%s", exc.code)
+    finally:
+        if profile_executor is not None:
+            profile_executor.shutdown(wait=False, cancel_futures=True)
     items.sort(key=lambda item: int(item.get("published_at") or 0), reverse=True)
     return {
         "id": creator_id,
@@ -3994,15 +5497,16 @@ def _redbook_command() -> list[str]:
     prepare_runtime("node")
     configured = os.environ.get("WECHAT_REDBOOK_CLI", "").strip()
     candidates = [configured] if configured else []
-    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+    if os.name == "nt":
+        data_root = local_data_root()
         candidates.append(
-            str(Path(os.environ["LOCALAPPDATA"]) / "wechat-archive" / "tools" / "redbook" / "node_modules" / ".bin" / "redbook.cmd")
+            str(data_root / "tools" / "redbook" / "node_modules" / ".bin" / "redbook.cmd")
         )
         # Prefer the real JS entry point when the npm-generated .cmd shim is
         # unreadable/blocked by Windows security software.  This is equivalent
         # to invoking the shim and avoids a misleading "WinError 5".
         candidates.append(
-            str(Path(os.environ["LOCALAPPDATA"]) / "wechat-archive" / "tools" / "redbook" / "node_modules" / "@lucasygu" / "redbook" / "dist" / "cli.js")
+            str(data_root / "tools" / "redbook" / "node_modules" / "@lucasygu" / "redbook" / "dist" / "cli.js")
         )
     candidates.extend(["redbook.cmd", "redbook.exe", "redbook"])
     for candidate in candidates:
@@ -4111,13 +5615,15 @@ def _firefox_xiaohongshu_cookie_file(backend="xhs") -> Path | None:
 # copying Firefox's SQLite database is reliable, but doing it for every child
 # in a large creator batch is needlessly expensive.  Keep one short-lived,
 # permission-restricted snapshot per worker process and remove it at exit.
-_REDBOOK_COOKIE_CACHE: dict[str, Path | None] = {}
+_REDBOOK_COOKIE_CACHE: dict[tuple[str, str], Path | None] = {}
+_REDBOOK_COOKIE_DICT_CACHE: dict[tuple[str, str], dict[str, str]] = {}
 _REDBOOK_COOKIE_CACHE_LOCK = threading.Lock()
-_REDBOOK_NOTE_CACHE: dict[str, dict] = {}
+_REDBOOK_NOTE_CACHE: dict[tuple[str, str], dict] = {}
 _REDBOOK_NOTE_CACHE_LOCK = threading.Lock()
-_REDBOOK_RETIRED_COOKIES = []
-_REDBOOK_CACHE_TIMES = {}
-_REDBOOK_NOTE_TIMES = {}
+_REDBOOK_RETIRED_COOKIES: list[Path] = []
+_REDBOOK_CACHE_TIMES: dict[tuple[str, str], float] = {}
+_REDBOOK_NOTE_TIMES: dict[tuple[str, str], float] = {}
+
 
 def invalidate_redbook_cache():
     # Existing subprocesses may still be reading the previous snapshot.
@@ -4125,16 +5631,53 @@ def invalidate_redbook_cache():
     with _REDBOOK_COOKIE_CACHE_LOCK:
         _REDBOOK_RETIRED_COOKIES.extend(path for path in _REDBOOK_COOKIE_CACHE.values() if path is not None)
         _REDBOOK_COOKIE_CACHE.clear()
+        _REDBOOK_COOKIE_DICT_CACHE.clear()
         _REDBOOK_CACHE_TIMES.clear()
     with _REDBOOK_NOTE_CACHE_LOCK:
         _REDBOOK_NOTE_CACHE.clear()
         _REDBOOK_NOTE_TIMES.clear()
 
 
+def _extract_saved_xhs_cookies_for_backend(backend: str) -> dict[str, str]:
+    target_slot = xhs_cookie_slot(backend)
+    paths = [platform_cookie_jar(target_slot)]
+    if backend == "rednote":
+        legacy = platform_cookie_jar("xiaohongshu")
+        if legacy != paths[0]:
+            paths.append(legacy)
+    for cookie_path in paths:
+        loaded = _load_mozilla_jar_safe(cookie_path)
+        if loaded is None:
+            continue
+        cookies = _xhs_domain_cookie_dict_from_jar(loaded, backend)
+        if cookies.get("a1") and cookies.get("web_session"):
+            return cookies
+    return {}
+
+
+def _saved_xiaohongshu_cookie_file(backend="xhs") -> Path | None:
+    cookies = _extract_saved_xhs_cookies_for_backend(backend)
+    if not cookies.get("web_session") or not cookies.get("a1"):
+        return None
+    descriptor, name = tempfile.mkstemp(prefix=f"works-{backend}-redbook-", suffix=".json")
+    cookie_file = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump({"version": 1, "platform": backend, "cookies": cookies}, handle, ensure_ascii=False)
+            handle.write("\n")
+        try:
+            os.chmod(cookie_file, 0o600)
+        except OSError:
+            pass
+        return cookie_file
+    except Exception:
+        cookie_file.unlink(missing_ok=True)
+        raise
+
 
 def _redbook_cookie_file(browser: str | None, backend="xhs") -> Path | None:
     browser = str(browser or "").strip().lower()
-    if browser != "firefox":
+    if browser not in {"firefox", "builtin", "edge", "chrome", ""}:
         return None
     with _REDBOOK_COOKIE_CACHE_LOCK:
         key = (browser, backend)
@@ -4143,10 +5686,53 @@ def _redbook_cookie_file(browser: str | None, backend="xhs") -> Path | None:
             return cached
         if cached is not None:
             _REDBOOK_RETIRED_COOKIES.append(cached)
-        snapshot = _firefox_xiaohongshu_cookie_file(backend)
+        if browser == "firefox":
+            snapshot = _firefox_xiaohongshu_cookie_file(backend)
+        else:
+            snapshot = _saved_xiaohongshu_cookie_file(backend)
         _REDBOOK_COOKIE_CACHE[key] = snapshot
         _REDBOOK_CACHE_TIMES[key] = time.monotonic()
         return snapshot
+
+
+def _resolve_xhs_cookie_file(browser: str | None, backend: str = "xhs") -> Path | None:
+    browser_norm = str(browser or "").strip().lower()
+    primary = _redbook_cookie_file(browser_norm, backend)
+    if primary is not None:
+        return primary
+    fallback_browser = "builtin" if browser_norm == "firefox" else "firefox"
+    return _redbook_cookie_file(fallback_browser, backend)
+
+
+def _load_xhs_domain_cookies(browser: str | None, backend: str = "xhs") -> dict[str, str]:
+    browser_norm = str(browser or "").strip().lower()
+    cache_key = (browser_norm, backend)
+    with _REDBOOK_COOKIE_CACHE_LOCK:
+        cached = _REDBOOK_COOKIE_DICT_CACHE.get(cache_key)
+        if cached is not None and time.monotonic() - _REDBOOK_CACHE_TIMES.get(("dict:" + browser_norm, backend), 0) < 300:
+            return dict(cached)
+    cookie_file = _resolve_xhs_cookie_file(browser_norm, backend)
+    cookies: dict[str, str] = {}
+    if cookie_file is not None and cookie_file.is_file():
+        try:
+            payload = json.loads(cookie_file.read_text(encoding="utf-8"))
+            raw = payload.get("cookies") if isinstance(payload, dict) else None
+            if isinstance(raw, dict):
+                cookies = {str(k): str(v) for k, v in raw.items() if k and v}
+        except (OSError, ValueError):
+            cookies = {}
+    if not cookies and browser_norm in {"firefox", "chrome"}:
+        try:
+            slot = xhs_cookie_slot(backend)
+            jar = extract_platform_browser_cookies(slot, browser_norm)
+            cookies = _xhs_domain_cookie_dict_from_jar(jar, backend)
+        except ArchiveError:
+            cookies = {}
+    if cookies.get("a1") and cookies.get("web_session"):
+        with _REDBOOK_COOKIE_CACHE_LOCK:
+            _REDBOOK_COOKIE_DICT_CACHE[cache_key] = dict(cookies)
+            _REDBOOK_CACHE_TIMES[("dict:" + browser_norm, backend)] = time.monotonic()
+    return cookies
 
 
 def _cleanup_redbook_cookie_cache() -> None:
@@ -4154,6 +5740,7 @@ def _cleanup_redbook_cookie_cache() -> None:
         paths = [path for path in _REDBOOK_COOKIE_CACHE.values() if path is not None] + _REDBOOK_RETIRED_COOKIES[:]
         _REDBOOK_RETIRED_COOKIES.clear()
         _REDBOOK_COOKIE_CACHE.clear()
+        _REDBOOK_COOKIE_DICT_CACHE.clear()
     for path in paths:
         try:
             path.unlink(missing_ok=True)
@@ -4162,6 +5749,169 @@ def _cleanup_redbook_cookie_cache() -> None:
 
 
 atexit.register(_cleanup_redbook_cookie_cache)
+
+
+class _RedbookReadDaemon:
+    """Persistent Node.js worker reusing TLS connections and x-s/x-t format cache for note reads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._cmd_key: tuple[str, str] | None = None
+        self._pending: dict[int, tuple[threading.Event, dict]] = {}
+        self._next_id = 1
+        self._reader: threading.Thread | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+            self._cmd_key = None
+            pending = list(self._pending.values())
+            self._pending.clear()
+        for event, box in pending:
+            box["error"] = RuntimeError("daemon closed")
+            event.set()
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _reader_loop(self, proc: subprocess.Popen[str]) -> None:
+        stdout = proc.stdout
+        if stdout is None:
+            return
+        try:
+            for raw_line in stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                req_id = msg.get("id")
+                if not isinstance(req_id, int):
+                    continue
+                with self._lock:
+                    entry = self._pending.pop(req_id, None)
+                if entry is not None:
+                    event, box = entry
+                    box["response"] = msg
+                    event.set()
+        finally:
+            with self._lock:
+                if self._proc is proc:
+                    self._proc = None
+                    self._cmd_key = None
+                pending = list(self._pending.values())
+                self._pending.clear()
+            for event, box in pending:
+                box["error"] = RuntimeError("daemon exited")
+                event.set()
+
+    def _ensure_started(self, node_exe: str, cli_js: str) -> subprocess.Popen[str]:
+        key = (node_exe, cli_js)
+        if self._proc is not None and self._proc.poll() is None and self._cmd_key == key:
+            return self._proc
+        if self._proc is not None:
+            old = self._proc
+            self._proc = None
+            try:
+                if old.stdin:
+                    old.stdin.close()
+                if old.poll() is None:
+                    old.terminate()
+            except Exception:
+                pass
+        kwargs: dict = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.Popen([node_exe, cli_js, "read-daemon"], **kwargs)
+        self._proc = proc
+        self._cmd_key = key
+        self._reader = threading.Thread(target=self._reader_loop, args=(proc,), name="redbook-read-daemon", daemon=True)
+        self._reader.start()
+        return proc
+
+    def _request(
+        self,
+        node_exe: str,
+        cli_js: str,
+        payload: dict,
+        *,
+        timeout: float,
+        timeout_code: str,
+        timeout_message: str,
+    ) -> dict:
+        event = threading.Event()
+        box: dict = {}
+        with self._lock:
+            proc = self._ensure_started(node_exe, cli_js)
+            req_id = self._next_id
+            self._next_id += 1
+            self._pending[req_id] = (event, box)
+            wire = json.dumps({"id": req_id, **payload}, ensure_ascii=False) + "\n"
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(wire)
+                proc.stdin.flush()
+            except OSError as exc:
+                self._pending.pop(req_id, None)
+                raise RuntimeError(f"daemon write failed: {exc}") from exc
+        if not event.wait(timeout=timeout):
+            with self._lock:
+                self._pending.pop(req_id, None)
+            raise ArchiveError(timeout_code, timeout_message, 69)
+        if "error" in box:
+            raise box["error"]
+        return box["response"]
+
+    def read_note(self, node_exe: str, cli_js: str, payload: dict, *, timeout: float = 35.0) -> dict:
+        return self._request(
+            node_exe,
+            cli_js,
+            payload,
+            timeout=timeout,
+            timeout_code="xiaohongshu_detail_timeout",
+            timeout_message="小红书详情接口超时，请稍后重试。",
+        )
+
+    def user_posts(self, node_exe: str, cli_js: str, payload: dict, *, timeout: float = 55.0) -> dict:
+        return self._request(
+            node_exe,
+            cli_js,
+            {"op": "user-posts", **payload},
+            timeout=timeout,
+            timeout_code="xiaohongshu_full_inventory_failed",
+            timeout_message="小红书全量分页后端无法运行或超时。",
+        )
+
+
+_REDBOOK_DAEMON = _RedbookReadDaemon()
+_XHS_FAVORITE_SEM = threading.Semaphore(2)
+atexit.register(_REDBOOK_DAEMON.close)
 
 
 def _redbook_safe_backend_text(value: str) -> str:
@@ -4190,17 +5940,35 @@ def _redbook_note_url(url: str, backend: str) -> str:
     return urlunsplit(("https", _redbook_domain(backend), parsed.path, parsed.query, ""))
 
 
-def _redbook_auth_error(completed, backend):
-    detail = completed.stderr or completed.stdout
-    if re.search(r"(?i)session expired|code:\s*-10[01]\b|no cookies|missing or incomplete login cookies", detail):
-        domain = _redbook_domain(backend)
+def _redbook_missing_cookie_error(backend: str) -> ArchiveError:
+    if backend == "rednote":
         return ArchiveError(
             "reauthentication_required",
-            f"小红书接口拒绝当前登录态。请在 Firefox 打开 {domain} 确认登录，然后复制浏览器地址栏中的完整作者主页链接。",
+            "尚未检测到 RedNote（rednote.com）的有效登录态（缺少 a1 / web_session）。请在登录区选择「RedNote（海外）」同步 rednote.com 的 Cookie（与国内小红书 xiaohongshu.com 互相独立）。",
+            69,
+        )
+    return ArchiveError(
+        "reauthentication_required",
+        "尚未检测到小红书（xiaohongshu.com）的有效登录态（缺少 a1 / web_session）。请在登录区选择「小红书（国内）」同步 xiaohongshu.com 的 Cookie（与海外 RedNote 互相独立）。",
+        69,
+    )
+
+
+def _redbook_auth_error(completed, backend):
+    stderr = getattr(completed, "stderr", "")
+    stdout = getattr(completed, "stdout", "")
+    detail = (stderr if isinstance(stderr, str) else "") + "\n" + (stdout if isinstance(stdout, str) else "")
+    if re.search(r"(?i)session expired|code:\s*-10[01]\b|no cookies|missing or incomplete login cookies|no 'a1' cookie", detail):
+        domain = _redbook_domain(backend)
+        label = "RedNote（海外）" if backend == "rednote" else "小红书（国内）"
+        return ArchiveError(
+            "reauthentication_required",
+            f"{label} 接口拒绝当前 {domain} 登录态（国内小红书与海外 RedNote Cookie 互相独立）。请在 Firefox 打开 {domain} 或在登录区选择「{label}」重新同步对应域名的 Cookie 后重试。",
             69,
         )
     if re.search(r"(?i)captcha required|verification required", detail):
-        return ArchiveError("reauthentication_required", "小红书要求安全验证，请在所选浏览器打开作品完成验证。", 69)
+        domain = _redbook_domain(backend)
+        return ArchiveError("reauthentication_required", f"{domain} 要求安全验证，请在浏览器打开作品完成验证。", 69)
     return None
 
 
@@ -4214,17 +5982,30 @@ def _rednote_page_note(url, browser, *, guest_only=False):
             page_url, platform = submission_url(url)
             if platform != "xiaohongshu":
                 return None
-            opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()),
-                                  SafeRedirectHandler(XHS_WEB_HOSTS, (".xiaohongshu.com", ".rednote.com")))
+            body, _, _ = fetch_limited(
+                page_url,
+                exact_hosts=XHS_WEB_HOSTS,
+                suffixes=(".xiaohongshu.com", ".rednote.com"),
+                max_bytes=MAX_HTML_BYTES,
+                headers={"User-Agent": DOUYIN_USER_AGENT, "Accept": "text/html"},
+            )
         else:
-            jar = extract_platform_browser_cookies("xiaohongshu", browser)
+            cookie_map = _load_xhs_domain_cookies(browser, "rednote")
+            if not cookie_map.get("a1") or not cookie_map.get("web_session"):
+                return None
             page_url = _redbook_note_url(url, "rednote")
-            opener = build_opener(HTTPCookieProcessor(jar), SafeRedirectHandler({"www.rednote.com", "rednote.com"}, ()))
-        request = Request(page_url, headers={"User-Agent": DOUYIN_USER_AGENT, "Accept": "text/html"})
-        with opener.open(request, timeout=operation_wait(12)) as response:
-            body = response.read(MAX_HTML_BYTES + 1)
-        if len(body) > MAX_HTML_BYTES:
-            return None
+            cookie_header = "; ".join(f"{k}={v}" for k, v in cookie_map.items())
+            body, _, _ = fetch_limited(
+                page_url,
+                exact_hosts={"www.rednote.com", "rednote.com"},
+                max_bytes=MAX_HTML_BYTES,
+                headers={
+                    "User-Agent": DOUYIN_USER_AGENT,
+                    "Accept": "text/html",
+                    "Referer": "https://www.rednote.com/",
+                    "Cookie": cookie_header,
+                },
+            )
         state = _xiaohongshu_initial_state(body.decode("utf-8", errors="replace"))
         note_state = state.get("note") or {}
         details = (note_state.get("noteDetailMap") or {}).get(note_id) or {}
@@ -4237,36 +6018,80 @@ def _rednote_page_note(url, browser, *, guest_only=False):
     return None
 
 
-def _redbook_read_note(url: str, browser: str | None = None) -> dict:
-    """Read one XHS note through the authenticated redbook API backend.
+def _raise_if_redbook_daemon_auth_error(resp: dict, backend: str) -> None:
+    err_msg = str(resp.get("error") or "")
+    err_code = resp.get("code")
+    synth = type("_DaemonErr", (), {
+        "stderr": f"{err_msg}\nCode: {err_code}" if err_code is not None else err_msg,
+        "stdout": "",
+    })()
+    auth = _redbook_auth_error(synth, backend)
+    if auth:
+        raise auth
+    if resp.get("verify"):
+        raise ArchiveError("reauthentication_required", f"{_redbook_domain(backend)} 要求安全验证，请在浏览器打开作品完成验证。", 69)
 
-    The embedded yt-dlp extractor can recognize a note URL but frequently
-    returns no media for modern XHS pages.  redbook's API route returns the
-    authenticated image list/video streams directly, so it is the primary
-    detail path for creator children.  The returned object is the raw note;
-    callers should pass it through ``_redbook_note_info`` before archiving.
-    """
+
+def _redbook_read_note(url: str, browser: str | None = None) -> dict:
+    """Read one XHS note through the authenticated redbook API backend."""
     normalized, platform = submission_url(url)
     if platform != "xiaohongshu":
         raise ArchiveError("invalid_xiaohongshu_url", "小红书详情后端收到的不是小红书链接。", 69)
-    cache_key = (str(browser or ""), canonical_url(normalized))
+    backend = _redbook_backend(normalized)
+    cache_key = (str(browser or ""), backend + ":" + canonical_url(normalized))
     with _REDBOOK_NOTE_CACHE_LOCK:
         cached_note = _REDBOOK_NOTE_CACHE.get(cache_key)
         if cached_note is not None and time.monotonic() - _REDBOOK_NOTE_TIMES.get(cache_key, 0) < 60:
             return cached_note
-    backend = _redbook_backend(normalized)
-    if backend == "rednote" and browser in {"firefox", "chrome"}:
+    if backend == "rednote" and browser in {"builtin", "firefox", "chrome", "edge"}:
         page_note = _rednote_page_note(normalized, browser)
         if page_note:
             with _REDBOOK_NOTE_CACHE_LOCK:
                 _REDBOOK_NOTE_CACHE[cache_key] = page_note
                 _REDBOOK_NOTE_TIMES[cache_key] = time.monotonic()
             return page_note
-    command = [*_redbook_command(), "read", "--api", "--platform", backend, "--json", normalized]
-    if browser in {"firefox", "chrome"}:
+
+    cookie_file = _resolve_xhs_cookie_file(browser, backend)
+    if browser in {"builtin", "edge"} and cookie_file is None:
+        raise _redbook_missing_cookie_error(backend)
+
+    base_cmd = _redbook_command()
+    use_daemon = (
+        os.environ.get("WECHAT_REDBOOK_DAEMON", "1").strip().lower() not in {"0", "false", "no"}
+        and cookie_file is not None
+        and len(base_cmd) == 2
+        and Path(base_cmd[1]).name == "cli.js"
+        and Path(base_cmd[0]).is_file()
+        and Path(base_cmd[1]).is_file()
+    )
+    if use_daemon:
+        try:
+            resp = _REDBOOK_DAEMON.read_note(
+                base_cmd[0],
+                base_cmd[1],
+                {"url": normalized, "platform": backend, "cookieFile": str(cookie_file), "api": True},
+                timeout=float(operation_wait(35) or 35),
+            )
+            if resp.get("ok") and isinstance(resp.get("note"), dict):
+                payload = resp["note"]
+                if payload.get("note_id") or payload.get("noteId") or payload.get("id"):
+                    with _REDBOOK_NOTE_CACHE_LOCK:
+                        _REDBOOK_NOTE_CACHE[cache_key] = payload
+                        _REDBOOK_NOTE_TIMES[cache_key] = time.monotonic()
+                    return payload
+            else:
+                _raise_if_redbook_daemon_auth_error(resp, backend)
+        except ArchiveError:
+            raise
+        except Exception:
+            _REDBOOK_DAEMON.close()
+
+    command = [*base_cmd, "read", "--api", "--platform", backend, "--json", normalized]
+    if browser in {"firefox", "chrome"} and not cookie_file:
         command.extend(["--cookie-source", browser])
+    elif browser == "firefox":
+        command.extend(["--cookie-source", "firefox"])
     environment = os.environ.copy()
-    cookie_file = _redbook_cookie_file(browser, backend)
     if cookie_file:
         environment["REDBOOK_COOKIE_FILE"] = str(cookie_file)
         environment["REDBOOK_PLATFORM"] = backend
@@ -4292,8 +6117,6 @@ def _redbook_read_note(url: str, browser: str | None = None) -> dict:
             raise ArchiveError("xiaohongshu_detail_network", "小红书作品详情网络请求失败或超时。", 69)
         raise ArchiveError("xiaohongshu_detail_failed", "小红书详情接口读取失败，请使用可打开的作品分享链接重试。", 69)
     try:
-        # JSON mode is clean today, but accepting a leading informational line
-        # makes the worker tolerant of future redbook releases.
         raw = completed.stdout.strip()
         start = raw.find("{")
         end = raw.rfind("}")
@@ -4305,9 +6128,6 @@ def _redbook_read_note(url: str, browser: str | None = None) -> dict:
         raise ArchiveError("xiaohongshu_detail_invalid", f"小红书详情接口返回无效数据{('：' + detail) if detail else '。'}", 69) from exc
     if not isinstance(payload, dict):
         raise ArchiveError("xiaohongshu_detail_invalid", "小红书详情接口返回的数据格式无效。", 69)
-    # Keep the cache keyed by the canonical URL.  Do not cache an empty or
-    # malformed response: a later retry may succeed after a transient CDN/API
-    # response.
     if payload.get("note_id") or payload.get("noteId") or payload.get("id"):
         with _REDBOOK_NOTE_CACHE_LOCK:
             _REDBOOK_NOTE_CACHE[cache_key] = payload
@@ -4508,64 +6328,16 @@ def _download_xhs_video(urls: list[str], target: Path, referer: str) -> None:
     raise ArchiveError("xiaohongshu_video_missing", "小红书视频直链不可用。", 69) from last_error
 
 
-def _xiaohongshu_full_inventory(url: str, browser: str, *, target_ids=None, include_profile=True, known_ids=()) -> tuple[dict, list[dict]]:
-    if browser not in {"chrome", "firefox"}:
-        raise ArchiveError("xiaohongshu_browser_invalid", "小红书全量盘点只接受 chrome 或 firefox。")
-    backend = _redbook_backend(url)
-    command = [*_redbook_command(), "user-posts", url, "--cookie-source", browser, "--platform", backend, "--all", "--json"]
-    if target_ids:
-        command.extend(["--target-ids", ",".join(sorted(target_ids))])
-    elif include_profile:
-        command.append("--with-profile")
-    if not known_ids:
-        command.extend(["--delay", "450"])
-        remaining_budget = operation_wait(1800)
-        if remaining_budget is not None and remaining_budget < 120:
-            max_ms = max(6000, int((remaining_budget - 4.0) * 1000))
-            command.extend(["--max-duration", str(max_ms)])
-    cookie_file = _firefox_xiaohongshu_cookie_file(backend) if browser == "firefox" else None
-    environment = os.environ.copy()
-    if cookie_file:
-        environment["REDBOOK_COOKIE_FILE"] = str(cookie_file)
-        environment["REDBOOK_PLATFORM"] = backend
-    try:
-        try:
-            if known_ids:
-                with tempfile.TemporaryDirectory(prefix="recent-notes-") as directory:
-                    known = Path(directory) / "known.json"
-                    known.write_text(json.dumps(list(known_ids)), encoding="utf-8")
-                    remaining_budget = operation_wait(60)
-                    known_cmd = [*command, "--known-posts", str(known), "--delay", "500"]
-                    if remaining_budget is not None:
-                        known_cmd.extend(["--max-duration", str(max(5000, int((remaining_budget - 3.5) * 1000)))])
-                    completed = run_background_process(
-                        known_cmd,
-                        capture_output=True, text=True, encoding="utf-8", errors="replace", env=environment,
-                        timeout=60,
-                    )
-            else:
-                completed = run_background_process(
-                    command, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                    timeout=120 if target_ids else 1800, env=environment,
-                )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise ArchiveError("xiaohongshu_full_inventory_failed", "小红书全量分页后端无法运行或超时。", 69) from exc
-    finally:
-        if cookie_file:
-            cookie_file.unlink(missing_ok=True)
-    if completed.returncode != 0:
-        auth = _redbook_auth_error(completed, backend)
-        if auth:
-            raise auth
-        raise ArchiveError(
-            "xiaohongshu_full_inventory_failed",
-            "小红书作品列表读取失败。请确认作者主页能在所选浏览器正常打开，并复制包含查询参数的完整链接。",
-            69,
-        )
-    try:
-        payload = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
-        raise ArchiveError("xiaohongshu_full_inventory_invalid", "小红书全量分页后端没有返回有效 JSON。", 69) from exc
+def _xiaohongshu_payload_to_inventory(
+    payload: dict,
+    url: str,
+    backend: str,
+    browser: str,
+    *,
+    known_ids=(),
+    status_tag: str | None = None,
+    backend_tag: str = "@lucasygu/redbook@0.8.2",
+) -> tuple[dict, list[dict]]:
     notes = payload.get("notes") if isinstance(payload, dict) else None
     if not isinstance(notes, list):
         raise ArchiveError("xiaohongshu_full_inventory_invalid", "小红书全量分页结果缺少作品列表。", 69)
@@ -4579,12 +6351,7 @@ def _xiaohongshu_full_inventory(url: str, browser: str, *, target_ids=None, incl
     creator_avatar = _xhs_safe_media_url(basic.get("imageb") or basic.get("images"))
 
     def preview_urls(note: dict) -> list[str]:
-        """Extract only image-like CDN URLs exposed by user-posted cards.
-
-        The redbook API has changed the shape of ``cover``/``image_list``
-        several times.  Keep the frozen manifest forward-compatible without
-        copying arbitrary description text or video URLs into it.
-        """
+        """Extract only image-like CDN URLs exposed by user-posted cards."""
         urls: list[str] = []
         seen_urls: set[str] = set()
         key_hints = {
@@ -4662,19 +6429,309 @@ def _xiaohongshu_full_inventory(url: str, browser: str, *, target_ids=None, incl
         "url": normalized,
         "browser": browser,
         "cookie_source": browser,
-        "inventory_status": "complete_via_redbook" if inventory_complete else "budget_capped_via_redbook",
+        "inventory_status": status_tag or ("complete_via_redbook" if inventory_complete else "budget_capped_via_redbook"),
         "inventory_complete": inventory_complete,
-        "inventory_backend": "@lucasygu/redbook@0.8.2",
+        "inventory_backend": backend_tag,
         "xiaohongshu_backend": backend,
     }, items
+
+
+def _xiaohongshu_profile_html_inventory(
+    url: str,
+    browser: str,
+    backend: str,
+    *,
+    known_ids=(),
+    require_overlap: bool = True,
+) -> tuple[dict, list[dict]] | None:
+    cookies = _load_xhs_domain_cookies(browser, backend)
+    if not cookies.get("a1") or not cookies.get("web_session"):
+        return None
+    normalized, _ = submission_url(url)
+    parsed = _split_url(normalized)
+    domain = _redbook_domain(backend)
+    profile_url = urlunsplit(("https", domain, parsed.path, parsed.query, ""))
+    exact_hosts = {"www.rednote.com", "rednote.com"} if backend == "rednote" else XHS_WEB_HOSTS
+    suffixes = (".rednote.com",) if backend == "rednote" else (".xiaohongshu.com",)
+    cookie_header = "; ".join(f"{k}={v}" for k, v in cookies.items())
+    try:
+        body, _, _ = fetch_limited(
+            profile_url,
+            exact_hosts=exact_hosts,
+            suffixes=suffixes,
+            max_bytes=MAX_HTML_BYTES,
+            headers={
+                "User-Agent": DOUYIN_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml",
+                "Referer": f"https://{domain}/",
+                "Cookie": cookie_header,
+            },
+        )
+    except (ArchiveError, URLError, OSError, ValueError):
+        return None
+    page = body.decode("utf-8", errors="replace")
+    if any(marker in page for marker in VERIFICATION_MARKERS):
+        return None
+    try:
+        state = _xiaohongshu_initial_state(page)
+    except ArchiveError:
+        return None
+    user_state = state.get("user") if isinstance(state, dict) else None
+    if not isinstance(user_state, dict):
+        return None
+    page_data = user_state.get("userPageData") if isinstance(user_state.get("userPageData"), dict) else {}
+    user_info = user_state.get("userInfo") if isinstance(user_state.get("userInfo"), dict) else {}
+    basic_info = page_data.get("basicInfo") or user_info.get("basicInfo") or {}
+    notes_root = user_state.get("notes")
+    if isinstance(notes_root, list) and notes_root and isinstance(notes_root[0], list):
+        cards = notes_root[0]
+    elif isinstance(notes_root, list):
+        cards = notes_root
+    else:
+        cards = []
+    raw_notes: list[dict] = []
+    seen_ids: set[str] = set()
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        note_card = card.get("noteCard") if isinstance(card.get("noteCard"), dict) else card
+        note_id = str(note_card.get("noteId") or note_card.get("note_id") or card.get("id") or "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{24}", note_id) or note_id in seen_ids:
+            continue
+        seen_ids.add(note_id)
+        token = str(card.get("xsecToken") or card.get("xsec_token") or note_card.get("xsecToken") or note_card.get("xsec_token") or "").strip()
+        merged = dict(note_card)
+        merged["note_id"] = note_id
+        if token:
+            merged["xsec_token"] = token
+        raw_notes.append(merged)
+    if not raw_notes:
+        return None
+    known = {str(item) for item in known_ids if item}
+    filtered_notes = [note for note in raw_notes if note["note_id"] not in known] if known else list(raw_notes)
+    known_hits = len(raw_notes) - len(filtered_notes)
+    if require_overlap and known:
+        overlapped = len(filtered_notes) == 0 or known_hits >= 5 or (len(raw_notes) < 24 and known_hits >= 1)
+        if not overlapped:
+            return None
+    payload = {
+        "notes": filtered_notes,
+        "profile": {"basicInfo": basic_info},
+        "scanned": len(raw_notes),
+        "complete": False,
+    }
+    try:
+        return _xiaohongshu_payload_to_inventory(
+            payload,
+            url,
+            backend,
+            browser,
+            known_ids=known_ids,
+            status_tag="profile_html_fast" if require_overlap else "profile_html_fallback",
+            backend_tag="xhs-profile-html",
+        )
+    except ArchiveError:
+        return None
+
+
+def _xiaohongshu_daemon_user_posts(
+    url: str,
+    backend: str,
+    cookie_file: Path | None,
+    *,
+    target_ids=None,
+    include_profile: bool = True,
+    known_ids=(),
+) -> dict | None:
+    base_cmd = _redbook_command()
+    use_daemon = (
+        os.environ.get("WECHAT_REDBOOK_DAEMON", "1").strip().lower() not in {"0", "false", "no"}
+        and cookie_file is not None
+        and len(base_cmd) == 2
+        and Path(base_cmd[1]).name == "cli.js"
+        and Path(base_cmd[0]).is_file()
+        and Path(base_cmd[1]).is_file()
+    )
+    if not use_daemon:
+        return None
+    remaining_budget = operation_wait(55)
+    max_duration_ms = 0
+    if known_ids:
+        max_duration_ms = max(5000, int(((remaining_budget if remaining_budget is not None else 55.0) - 3.5) * 1000))
+    elif remaining_budget is not None and remaining_budget < 120:
+        max_duration_ms = max(6000, int((remaining_budget - 4.0) * 1000))
+    timeout = float(remaining_budget if remaining_budget is not None else 55.0)
+    try:
+        resp = _REDBOOK_DAEMON.user_posts(
+            base_cmd[0],
+            base_cmd[1],
+            {
+                "url": url,
+                "platform": backend,
+                "cookieFile": str(cookie_file),
+                "targetIds": sorted(target_ids) if target_ids else [],
+                "knownIds": [str(item) for item in known_ids if item],
+                "withProfile": bool(include_profile and not target_ids),
+                "delayMs": 250 if known_ids else 220,
+                "maxDurationMs": max_duration_ms,
+            },
+            timeout=max(5.0, timeout),
+        )
+    except ArchiveError:
+        raise
+    except Exception as exc:
+        logging.warning("xhs daemon user-posts failed platform=%s err=%s", backend, _redbook_safe_backend_text(str(exc)))
+        _REDBOOK_DAEMON.close()
+        return None
+    if resp.get("ok") and isinstance(resp.get("data"), dict):
+        return resp["data"]
+    _raise_if_redbook_daemon_auth_error(resp, backend)
+    logging.warning(
+        "xhs daemon user-posts error platform=%s code=%s status=%s detail=%s",
+        backend,
+        resp.get("code"),
+        resp.get("status"),
+        _redbook_safe_backend_text(str(resp.get("error") or "")),
+    )
+    return None
+
+
+def _xiaohongshu_full_inventory_inner(
+    url: str,
+    browser: str,
+    backend: str,
+    *,
+    target_ids=None,
+    include_profile=True,
+    known_ids=(),
+) -> tuple[dict, list[dict]]:
+    if known_ids and not target_ids:
+        fast = _xiaohongshu_profile_html_inventory(url, browser, backend, known_ids=known_ids, require_overlap=True)
+        if fast is not None:
+            return fast
+    cleanup_cookie_file = False
+    if known_ids:
+        cookie_file = _resolve_xhs_cookie_file(browser, backend)
+    else:
+        cookie_file = (
+            _firefox_xiaohongshu_cookie_file(backend) or _saved_xiaohongshu_cookie_file(backend)
+            if browser == "firefox"
+            else _saved_xiaohongshu_cookie_file(backend) or _firefox_xiaohongshu_cookie_file(backend)
+        )
+        cleanup_cookie_file = bool(cookie_file)
+    if browser in {"builtin", "edge"} and not cookie_file:
+        raise _redbook_missing_cookie_error(backend)
+    try:
+        if known_ids:
+            daemon_payload = _xiaohongshu_daemon_user_posts(
+                url,
+                backend,
+                cookie_file,
+                target_ids=target_ids,
+                include_profile=include_profile,
+                known_ids=known_ids,
+            )
+            if daemon_payload is not None:
+                return _xiaohongshu_payload_to_inventory(daemon_payload, url, backend, browser, known_ids=known_ids)
+        command = [*_redbook_command(), "user-posts", url, "--platform", backend, "--all", "--json"]
+        if cookie_file:
+            command.extend(["--cookie-source", "firefox"])
+        elif browser in {"chrome", "firefox"}:
+            command.extend(["--cookie-source", browser])
+        if target_ids:
+            command.extend(["--target-ids", ",".join(sorted(target_ids))])
+        elif include_profile:
+            command.append("--with-profile")
+        if not known_ids:
+            command.extend(["--delay", "220"])
+            remaining_budget = operation_wait(1800)
+            if remaining_budget is not None and remaining_budget < 120:
+                max_ms = max(6000, int((remaining_budget - 4.0) * 1000))
+                command.extend(["--max-duration", str(max_ms)])
+        environment = os.environ.copy()
+        if cookie_file:
+            environment["REDBOOK_COOKIE_FILE"] = str(cookie_file)
+            environment["REDBOOK_PLATFORM"] = backend
+        try:
+            if known_ids:
+                with tempfile.TemporaryDirectory(prefix="recent-notes-") as directory:
+                    known = Path(directory) / "known.json"
+                    known.write_text(json.dumps(list(known_ids)), encoding="utf-8")
+                    remaining_budget = operation_wait(60)
+                    known_cmd = [*command, "--known-posts", str(known), "--delay", "250"]
+                    if remaining_budget is not None:
+                        known_cmd.extend(["--max-duration", str(max(5000, int((remaining_budget - 3.5) * 1000)))])
+                    completed = run_background_process(
+                        known_cmd,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", env=environment,
+                        timeout=60,
+                    )
+            else:
+                completed = run_background_process(
+                    command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=120 if target_ids else 1800, env=environment,
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logging.warning("xhs user-posts subprocess exception platform=%s err=%s", backend, _redbook_safe_backend_text(str(exc)))
+            raise ArchiveError("xiaohongshu_full_inventory_failed", "小红书全量分页后端无法运行或超时。", 69) from exc
+    finally:
+        if cleanup_cookie_file and cookie_file:
+            cookie_file.unlink(missing_ok=True)
+    if completed.returncode != 0:
+        auth = _redbook_auth_error(completed, backend)
+        if auth:
+            raise auth
+        logging.warning(
+            "xhs user-posts failed platform=%s rc=%s detail=%s",
+            backend,
+            completed.returncode,
+            _redbook_safe_backend_text((completed.stderr or "") + "\n" + (completed.stdout or "")),
+        )
+        raise ArchiveError(
+            "xiaohongshu_full_inventory_failed",
+            "小红书作品列表读取失败。请确认作者主页能在所选浏览器正常打开，并复制包含查询参数的完整链接。",
+            69,
+        )
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise ArchiveError("xiaohongshu_full_inventory_invalid", "小红书全量分页后端没有返回有效 JSON。", 69) from exc
+    return _xiaohongshu_payload_to_inventory(payload, url, backend, browser, known_ids=known_ids)
+
+
+def _xiaohongshu_full_inventory(url: str, browser: str, *, target_ids=None, include_profile=True, known_ids=()) -> tuple[dict, list[dict]]:
+    if browser not in {"builtin", "chrome", "edge", "firefox"}:
+        raise ArchiveError("xiaohongshu_browser_invalid", "小红书全量盘点只支持内置登录、Firefox、Edge 或 Chrome。")
+    backend = _redbook_backend(url)
+    acquired = False
+    if known_ids:
+        _XHS_FAVORITE_SEM.acquire()
+        acquired = True
+    try:
+        try:
+            return _xiaohongshu_full_inventory_inner(
+                url,
+                browser,
+                backend,
+                target_ids=target_ids,
+                include_profile=include_profile,
+                known_ids=known_ids,
+            )
+        except ArchiveError as exc:
+            if known_ids and not target_ids and exc.code in {"xiaohongshu_full_inventory_failed", "creator_inventory_empty"}:
+                fallback = _xiaohongshu_profile_html_inventory(url, browser, backend, known_ids=known_ids, require_overlap=False)
+                if fallback is not None:
+                    return fallback
+            raise
+    finally:
+        if acquired:
+            _XHS_FAVORITE_SEM.release()
 
 
 def xiaohongshu_creator_inventory(url: str, browser: str | None = None, *, include_profile=True, known_ids=()) -> tuple[dict, list[dict]]:
     full_browser = (browser or os.environ.get("WECHAT_XHS_CREATOR_BROWSER", "")).strip().lower()
     if full_browser:
-        if not include_profile:
-            return _xiaohongshu_full_inventory(url, full_browser, include_profile=False, known_ids=known_ids)
-        return _xiaohongshu_full_inventory(url, full_browser)
+        return _xiaohongshu_full_inventory(url, full_browser, include_profile=include_profile, known_ids=known_ids)
     if os.environ.get("WECHAT_WINDOWS_EXPERIMENTAL_XHS_CREATOR") != "1":
         raise ArchiveError(
             "xiaohongshu_creator_experimental",
@@ -5508,6 +7565,19 @@ def _download_weibo_media_url(url: str, target: Path, referer: str, *, max_bytes
     for attempt in range(2):
         operation_wait()
         try:
+            if _download_with_persistent_https(
+                safe_url,
+                target,
+                referer=headers["Referer"],
+                max_bytes=max_bytes,
+                extra_headers={"User-Agent": DOUYIN_USER_AGENT},
+                exact_hosts=WEIBO_MEDIA_EXACT_HOSTS,
+                suffixes=WEIBO_MEDIA_HOST_SUFFIXES,
+                cookie_jar=cookie_jar,
+                allow_ranges=False,
+                raise_http_error=True,
+            ):
+                return
             with opener.open(Request(safe_url, headers=headers), timeout=operation_wait(30)) as response:
                 length = response.headers.get("Content-Length")
                 if length and length.isdecimal() and int(length) > max_bytes:
@@ -5635,8 +7705,10 @@ def process_weibo_work(manifest: dict, manifest_path: Path, root: Path) -> dict:
 
     work_dir = manifest_path.parent / "work" / "gallery"
     work_dir.mkdir(parents=True, exist_ok=True)
-    staged = []
-    for index, item in enumerate(media.get("items") or [], start=1):
+
+    def _stage_weibo_item(indexed_item):
+        index, item = indexed_item
+        entries = []
         if item.get("has_still") or item.get("image_urls"):
             expected = (positive_number(item.get("width")), positive_number(item.get("height")))
             image = work_dir / f"{index:03d}.img"
@@ -5644,7 +7716,7 @@ def process_weibo_work(manifest: dict, manifest_path: Path, root: Path) -> dict:
                 item.get("image_urls") or [], image, "https://weibo.com/", expected,
                 allow_lower=allow_lower, cookie_jar=jar,
             )
-            staged.append((image, f"图片/{index:03d}{extension}", "image", {
+            entries.append((image, f"图片/{index:03d}{extension}", "image", {
                 "width": size[0],
                 "height": size[1],
                 "advertised_size": expected,
@@ -5657,7 +7729,7 @@ def process_weibo_work(manifest: dict, manifest_path: Path, root: Path) -> dict:
             quality = probe_video_file(motion)
             quality["original"] = True
             quality["source_match"] = True
-            staged.append((motion, f"Live图/{index:03d}.mov", "live_motion", quality))
+            entries.append((motion, f"Live图/{index:03d}.mov", "live_motion", quality))
         if item.get("video_choices"):
             vid = work_dir / f"video-{index:03d}.mp4"
             quality = download_best_video(
@@ -5665,7 +7737,14 @@ def process_weibo_work(manifest: dict, manifest_path: Path, root: Path) -> dict:
                 lambda urls, target, ref: _download_weibo_video(urls, target, ref, cookie_jar=jar),
                 allow_lower=allow_lower,
             )
-            staged.append((vid, f"视频/{index:03d}.mp4", "video", quality))
+            entries.append((vid, f"视频/{index:03d}.mp4", "video", quality))
+        return entries
+
+    staged = [
+        entry
+        for chunk in _run_bounded_tasks(_GALLERY_ITEM_POOL, 4, _stage_weibo_item, enumerate(media.get("items") or [], start=1))
+        for entry in chunk
+    ]
 
     if not staged:
         raise ArchiveError("weibo_media_missing", "该微博作品没有可归档的图片或视频。", 69)
@@ -5711,22 +7790,71 @@ def process_weibo_work(manifest: dict, manifest_path: Path, root: Path) -> dict:
 
 
 
-def inspect_single_work(url, root, *, public_only=False, xhs_browser="firefox", douyin_jar=None, weibo_jar=None):
+def inspect_single_work(url, root, *, public_only=False, xhs_browser="firefox", douyin_jar=None, weibo_jar=None, x_jar=None, bilibili_jar=None):
     normalized, platform = submission_url(url)
     path = _split_url(normalized).path.rstrip("/")
     patterns = {
         "douyin": r"/(?:video|note)/(\d+)",
         "xiaohongshu": r"/(?:explore|discovery/item)/([0-9a-fA-F]{24})",
+        "bilibili": r"/video/(BV[0-9A-Za-z]{10})",
         "weibo": r"/(?:\d+|detail|status)/([0-9A-Za-z]+)",
+        "x": r"/(?:i/web|i|[A-Za-z0-9_]{1,32})/status(?:es)?/(\d+)",
     }
     match = re.fullmatch(patterns.get(platform, r"(?!)"), path)
     if not match:
         raise ArchiveError("work_url_required", "请粘贴作者主页或网页作品链接。", 65)
     work_id = match[1]
     item = {"id": work_id, "url": normalized, "child_job_id": None}
+    if platform == "bilibili":
+        jar, logged_in = _bili_load_cookie_jar(bilibili_jar, guest_only=public_only)
+        opener = build_opener(SafeRedirectHandler({"api.bilibili.com", "www.bilibili.com"}, (".bilibili.com",)))
+        guest_vals = _bili_ensure_guest_buvid(opener)
+        cookie_header = _bili_cookie_header(jar, guest_vals)
+        try:
+            view = _bili_api_get(opener, cookie_header, "/x/web-interface/view", {"bvid": work_id})
+            pic = _bili_safe_media_url(view.get("pic"))
+            item.update(
+                title=str(view.get("title") or "B站视频").strip(),
+                published_at=view.get("pubdate") or view.get("ctime"),
+                media_kind="video",
+                media_item_count=1,
+                preview_urls=[pic] if pic else [],
+                guest_only=bool(public_only),
+            )
+        except ArchiveError:
+            info = inspect_with_transparent_core(normalized, platform, use_cookies=not public_only)
+            thumb = _bili_safe_media_url(info.get("thumbnail"))
+            item.update(
+                title=str(info.get("title") or "B站视频").strip(),
+                published_at=info.get("timestamp"),
+                media_kind="video",
+                media_item_count=1,
+                preview_urls=[thumb] if thumb else [],
+                guest_only=bool(public_only),
+            )
+        creator = {
+            "url": normalized,
+            "browser": xhs_browser,
+            "single_work": True,
+            "inventory_complete": True,
+            "access": "session" if (logged_in and not public_only) else "public",
+        }
+        return save_creator_inventory(normalized, platform, root, creator, [item], [])
     if public_only and platform == "weibo":
         raise ArchiveError("guest_profile_unavailable", "微博暂不支持免登录盘点，请在浏览器登录微博后使用「盘点作品」。", 69)
-    if public_only and platform == "xiaohongshu":
+    if public_only and platform == "x":
+        detail = fetch_x_tweet(work_id, public_only=True)
+        media = _x_tweet_to_media(detail)
+        if not media:
+            raise ArchiveError("x_media_missing", "这条 X 推文没有可下载的图片或视频。", 69)
+        legacy = detail.get("legacy") or {}
+        _, screen_name, _, _ = _x_tweet_author_info(detail)
+        canonical = f"https://x.com/{screen_name or 'i'}/status/{work_id}"
+        item.update(id=work_id, url=canonical, title=_x_tweet_title(legacy, "X 作品"),
+                    published_at=_x_parse_created_at(legacy.get("created_at")),
+                    media_kind=media["kind"], media_item_count=media["item_count"], x_media=media,
+                    preview_urls=_x_media_preview_urls(media), guest_only=True)
+    elif public_only and platform == "xiaohongshu":
         info, _ = xhs_work_info({"guest_only": True}, root, normalized, "")
         item.update(title=info["title"], media_kind="video" if info["_xhs_video_urls"] else "image_gallery",
                     preview_urls=[image["url"] for image in info["thumbnails"][:2]], guest_only=True)
@@ -5774,19 +7902,35 @@ def inspect_single_work(url, root, *, public_only=False, xhs_browser="firefox", 
                     published_at=_weibo_parse_created_at(detail.get("created_at")),
                     media_kind=media["kind"], media_item_count=media["item_count"], weibo_media=media,
                     preview_urls=_weibo_status_preview_urls(detail, media))
+    elif platform == "x":
+        detail = fetch_x_tweet(work_id, cookie_jar=x_jar)
+        media = _x_tweet_to_media(detail)
+        if not media:
+            raise ArchiveError("x_media_missing", "这条 X 推文没有可下载的图片或视频。", 69)
+        legacy = detail.get("legacy") or {}
+        _, screen_name, _, _ = _x_tweet_author_info(detail)
+        canonical = f"https://x.com/{screen_name or 'i'}/status/{work_id}"
+        item.update(id=work_id, url=canonical, title=_x_tweet_title(legacy, "X 作品"),
+                    published_at=_x_parse_created_at(legacy.get("created_at")),
+                    media_kind=media["kind"], media_item_count=media["item_count"], x_media=media,
+                    preview_urls=_x_media_preview_urls(media))
     else:
         info = inspect_with_transparent_core(normalized, platform)
         item.update(title=info.get("title") or "视频作品", published_at=info.get("timestamp"), media_kind="video")
     creator = {"url": normalized, "browser": xhs_browser, "single_work": True,
                "inventory_complete": True, "access": "public" if public_only else "session"}
+    if platform == "xiaohongshu":
+        creator["xiaohongshu_backend"] = _redbook_backend(normalized)
     return save_creator_inventory(normalized, platform, root, creator, [item], [])
 
 
-def inspect_creator(url: str, root: Path, *, xhs_browser: str | None = None, douyin_jar=None, weibo_jar=None) -> dict:
+def inspect_creator(url: str, root: Path, *, xhs_browser: str | None = None, douyin_jar=None, weibo_jar=None, x_jar=None, bilibili_jar=None, bilibili_guest_only: bool = False) -> dict:
     normalized, platform = submission_url(url)
     if platform == "wechat_channels":
         return inspect_channel_creator(normalized, root)
-    if platform == "douyin":
+    if platform == "bilibili":
+        creator, items, collections = bilibili_creator_inventory(normalized, cookie_jar=bilibili_jar, guest_only=bilibili_guest_only)
+    elif platform == "douyin":
         creator, items = douyin_creator_inventory(normalized, cookie_jar=douyin_jar)
         collections = []
     elif platform == "xiaohongshu":
@@ -5795,8 +7939,11 @@ def inspect_creator(url: str, root: Path, *, xhs_browser: str | None = None, dou
     elif platform == "weibo":
         creator, items = weibo_creator_inventory(normalized, cookie_jar=weibo_jar)
         collections = []
+    elif platform == "x":
+        creator, items = x_creator_inventory(normalized, cookie_jar=x_jar)
+        collections = []
     else:
-        raise ArchiveError("creator_batch_unsupported", "作者历史批量当前只支持抖音、小红书和微博。")
+        raise ArchiveError("creator_batch_unsupported", "作者历史批量当前只支持视频号、B站、抖音、小红书、微博和 X。")
     if not items:
         raise ArchiveError("creator_inventory_empty", "该作者当前没有可下载作品。", 66)
     return save_creator_inventory(normalized, platform, root, creator, items, collections)
@@ -5971,10 +8118,13 @@ def _refresh_creator_batch_unlocked(manifest: dict, manifest_path: Path, root: P
 def _submit_creator_batch_children_unlocked(manifest: dict, manifest_path: Path, root: Path) -> dict:
     items = selected_creator_items(manifest)
     parent_job_id = str(manifest.get("job_id") or manifest_path.parent.name)
-    for item in items:
+    platform = manifest.get("platform")
+    creator = manifest.get("creator") or {}
+    xhs_browser = str(creator.get("browser") or creator.get("cookie_source") or "").strip().lower()
+    for index, item in enumerate(items, start=1):
         existing_child_id = str(item.get("child_job_id") or "")
-        if existing_child_id and manifest.get("platform") != "wechat_channels":
-            if manifest.get("platform") != "xiaohongshu":
+        if existing_child_id and platform != "wechat_channels":
+            if platform != "xiaohongshu":
                 continue
             # A parent inventory from the pre-original-quality release may
             # still point at a completed image-text child.  Retire that child
@@ -5996,7 +8146,7 @@ def _submit_creator_batch_children_unlocked(manifest: dict, manifest_path: Path,
             item.pop("result", None)
             item.pop("error_code", None)
             existing_child_id = ""
-        if manifest.get("platform") == "wechat_channels":
+        if platform == "wechat_channels":
             deterministic_id = frozen_channel_child_job_id(parent_job_id, item)
             if existing_child_id and existing_child_id != deterministic_id:
                 child_path = root / "jobs" / existing_child_id / "manifest.json"
@@ -6011,78 +8161,73 @@ def _submit_creator_batch_children_unlocked(manifest: dict, manifest_path: Path,
         else:
             if item.get("media_ids") or manifest.get("allow_lower_quality") or (manifest.get("selection") or {}).get("refresh_quality") or item.get("guest_only"):
                 child = submit_content(str(item["url"]), root, refresh_quality=True, fresh=True)
-                child_path = root / child["manifest"]
-                archived = read_json_if_valid(child_path) or {}
-                if item.get("media_ids"):
-                    archived["media_ids"] = item["media_ids"]
-                if manifest.get("allow_lower_quality"):
-                    archived["allow_lower_quality"] = True
-                if item.get("guest_only"):
-                    archived["guest_only"] = True
-                write_json(child_path, archived)
             elif manifest.get("direct_archive"):
                 child = submit_content(str(item["url"]), root, refresh_quality=True)
             else:
                 child = submit_content(str(item["url"]), root)
-        if (manifest.get("author_folder") or manifest.get("direct_archive")) and child.get("status") != "completed":
+
             child_path = root / str(child["manifest"])
-            archived = read_json_if_valid(child_path) or {}
-            if manifest.get("author_folder"):
-                archived["author_folder"] = manifest["author_folder"]
-            if manifest.get("direct_archive"):
-                archived["direct_archive"] = True
-            archived["title"] = archived.get("title") or item.get("title") or "未命名作品"
-            write_json(child_path, archived)
-        if item.get("public_video"):
-            child_path = root / str(child["manifest"])
-            child_manifest = read_json_if_valid(child_path) or {}
-            child_manifest["public_video"] = True
-            write_json(child_path, child_manifest)
-        if manifest.get("platform") == "douyin":
-            child_path = root / str(child["manifest"])
-            child_manifest = json.loads(child_path.read_text(encoding="utf-8"))
-            if item.get("douyin_media") or not item.get("public_video"):
-                child_manifest["douyin_media"] = dict(item.get("douyin_media") or {"content_id": item["id"], "kind": "video"})
-            write_json(child_path, child_manifest)
-        elif manifest.get("platform") == "weibo":
-            child_path = root / str(child["manifest"])
-            child_manifest = read_json_if_valid(child_path) or {}
-            if item.get("weibo_media"):
-                child_manifest["weibo_media"] = dict(item["weibo_media"])
-            if item.get("id"):
-                child_manifest["content_id"] = str(item["id"])
-            write_json(child_path, child_manifest)
-        elif manifest.get("platform") == "x":
-            child_path = root / str(child["manifest"])
-            child_manifest = read_json_if_valid(child_path) or {}
-            if item.get("x_media"):
-                child_manifest["x_media"] = dict(item["x_media"])
-            if item.get("id"):
-                child_manifest["content_id"] = str(item["id"])
-            write_json(child_path, child_manifest)
-        elif manifest.get("platform") == "xiaohongshu":
-            child_path = root / str(child["manifest"])
-            child_manifest = read_json_if_valid(child_path) or {}
-            xhs_browser = str(
-                (manifest.get("creator") or {}).get("browser")
-                or (manifest.get("creator") or {}).get("cookie_source")
-                or ""
-            ).strip().lower()
-            if xhs_browser in {"chrome", "firefox"}:
-                child_manifest["xiaohongshu_browser"] = xhs_browser
-            creator = manifest.get("creator") or {}
-            if _redbook_backend(str(creator.get("url") or "")) == "rednote":
-                child_manifest["xiaohongshu_backend"] = "rednote"
-            write_json(child_path, child_manifest)
+            child_manifest = read_json_if_valid(child_path)
+            if isinstance(child_manifest, dict):
+                changed = False
+                if item.get("media_ids"):
+                    child_manifest["media_ids"] = item["media_ids"]
+                    changed = True
+                if manifest.get("allow_lower_quality"):
+                    child_manifest["allow_lower_quality"] = True
+                    changed = True
+                if item.get("guest_only"):
+                    child_manifest["guest_only"] = True
+                    changed = True
+                if (manifest.get("author_folder") or manifest.get("direct_archive")) and child.get("status") != "completed":
+                    if manifest.get("author_folder"):
+                        child_manifest["author_folder"] = manifest["author_folder"]
+                    if manifest.get("direct_archive"):
+                        child_manifest["direct_archive"] = True
+                    child_manifest["title"] = child_manifest.get("title") or item.get("title") or "未命名作品"
+                    changed = True
+                if item.get("public_video"):
+                    child_manifest["public_video"] = True
+                    changed = True
+                if platform == "douyin":
+                    if item.get("douyin_media") or not item.get("public_video"):
+                        child_manifest["douyin_media"] = dict(item.get("douyin_media") or {"content_id": item["id"], "kind": "video"})
+                        changed = True
+                elif platform == "weibo":
+                    if item.get("weibo_media"):
+                        child_manifest["weibo_media"] = dict(item["weibo_media"])
+                        changed = True
+                    if item.get("id"):
+                        child_manifest["content_id"] = str(item["id"])
+                        changed = True
+                elif platform == "x":
+                    if item.get("x_media"):
+                        child_manifest["x_media"] = dict(item["x_media"])
+                        changed = True
+                    if item.get("id"):
+                        child_manifest["content_id"] = str(item["id"])
+                        changed = True
+                elif platform == "xiaohongshu":
+                    if xhs_browser in {"builtin", "chrome", "edge", "firefox"}:
+                        child_manifest["xiaohongshu_browser"] = xhs_browser
+                        changed = True
+                    item_backend = _redbook_backend(str(item.get("url") or creator.get("url") or ""))
+                    child_manifest["xiaohongshu_backend"] = item_backend
+                    changed = True
+                if changed:
+                    write_json(child_path, child_manifest)
+
         if existing_child_id and existing_child_id != child["job_id"]:
             raise ArchiveError("creator_child_identity_conflict", "父任务中的冻结子任务身份冲突。", 69)
         item.update({"child_job_id": child["job_id"], "result": "processing"})
         if child["job_id"] not in manifest["child_job_ids"]:
             manifest["child_job_ids"].append(child["job_id"])
-        manifest.update({"status": "submitting", "updated_at": utc_now()})
-        write_json(manifest_path, manifest)
-        if manifest.get("platform") == "wechat_channels":
+        if index % 16 == 0:
+            manifest.update({"status": "submitting", "updated_at": utc_now()})
+            write_json(manifest_path, manifest)
+        if platform == "wechat_channels":
             activate_staged_channel_content(root / str(child["manifest"]), parent_job_id)
+    manifest.update({"status": "submitting", "updated_at": utc_now()})
     return _refresh_creator_batch_unlocked(manifest, manifest_path, root)
 
 
@@ -6599,8 +8744,9 @@ def process_douyin_gallery(manifest: dict, manifest_path: Path, root: Path) -> d
     work_dir.mkdir(parents=True, exist_ok=True)
     allow_lower = bool(manifest.get("allow_lower_quality"))
     def stage_gallery(source_media):
-        staged = []
-        for index, item in enumerate(source_media.get("items") or [], start=1):
+        def _stage_douyin_item(indexed_item):
+            index, item = indexed_item
+            entries = []
             image_urls = item.get("image_urls") or []
             motion_urls = item.get("motion_urls") or []
             expected = (positive_number(item.get("width")), positive_number(item.get("height")))
@@ -6609,9 +8755,9 @@ def process_douyin_gallery(manifest: dict, manifest_path: Path, root: Path) -> d
                 image = work_dir / f"{index:03d}.jpg"
                 size, extension = download_douyin_still(image_urls, image, referer, expected, allow_lower=allow_lower)
                 reference = size
-                staged.append((image, f"图片/{index:03d}{extension}", "image",
-                               {"width": size[0], "height": size[1], "advertised_size": expected,
-                                "non_highest": not matches_dimensions(size, expected)}))
+                entries.append((image, f"图片/{index:03d}{extension}", "image",
+                                {"width": size[0], "height": size[1], "advertised_size": expected,
+                                 "non_highest": not matches_dimensions(size, expected)}))
             if item.get("has_motion") or motion_urls:
                 motion = work_dir / f"{index:03d}.mp4"
                 choices = douyin_clean_video_choices(item.get("motion_variants"))
@@ -6619,8 +8765,14 @@ def process_douyin_gallery(manifest: dict, manifest_path: Path, root: Path) -> d
                     raise ArchiveError("douyin_clean_source_unavailable", f"第 {index} 张 Live 图没有无水印动态播放源。", 69)
                 quality = download_douyin_live_motion(choices, motion, referer,
                                                       allow_lower=allow_lower, reference_size=reference)
-                staged.append((motion, f"Live图/{motion.name}", "live_motion", quality))
-        return staged
+                entries.append((motion, f"Live图/{motion.name}", "live_motion", quality))
+            return entries
+
+        return [
+            entry
+            for chunk in _run_bounded_tasks(_GALLERY_ITEM_POOL, 4, _stage_douyin_item, enumerate(source_media.get("items") or [], start=1))
+            for entry in chunk
+        ]
 
     try:
         staged = stage_gallery(media)
@@ -6867,7 +9019,10 @@ def process_selected_media(manifest, manifest_path, root):
                     quality["original"] = True
                     quality["source_match"] = True
                 else:
-                    quality = download_best_video(part["choices"], temporary, referer, _download_xhs_video, allow_lower=allow_lower)
+                    quality = _mark_xhs_live_source_match(
+                        download_best_video(part["choices"], temporary, referer, _download_xhs_video, allow_lower=allow_lower),
+                        part["choices"],
+                    )
                 ext = ".mov" if platform == "weibo" else ".mp4"
                 filename = f"Live图/{motion_index:03d}{ext}" if platform in {"douyin", "weibo"} else f"动态照片-{motion_index:02d}.mp4"
                 target = directory / (f"{prefix}--实况{motion_index:03d}{ext}" if prefix else filename)
@@ -6890,7 +9045,7 @@ def process_selected_media(manifest, manifest_path, root):
                     quality["unverified_clean_source"] = True
             matches_source = source_dimensions_match(size, expected)
             if platform == "xiaohongshu":
-                matches_source = quality.get("source_quality") == "cdn_object" and (matches_source or not all(expected))
+                matches_source = quality.get("source_quality") == "cdn_object" and (not all(expected) or matches_dimensions(size, expected))
             elif platform == "weibo":
                 matches_source = quality.get("source_quality") == "large" and (not all(expected) or matches_dimensions(size, expected))
             elif platform == "x":
@@ -6912,6 +9067,926 @@ def process_selected_media(manifest, manifest_path, root):
         manifest["douyin_clean_revision"] = None if any(row.get("unverified_clean_source") for row in outputs) else DOUYIN_CLEAN_REVISION
         if any(part["kind"] == "live_photo" for part in chosen):
             manifest["douyin_live_quality_revision"] = DOUYIN_LIVE_QUALITY_REVISION
+    manifest.pop("error", None)
+    write_json(manifest_path, manifest)
+    return manifest
+
+
+_X_PUBLIC_BEARER = (
+    "Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D"
+    "1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
+)
+_X_DEFAULT_QUERY_IDS = {
+    "UserByScreenName": "AMIBMjtxEEATh4z8V9GtRg",
+    "UserMedia": "iTSlWbsmD00dAE7Sk9xvIw",
+    "TweetResultByRestId": "U8lc5aomF5krJzZ9vJ9wxg",
+}
+_X_QUERY_IDS: dict[str, str] = dict(_X_DEFAULT_QUERY_IDS)
+_X_QUERY_LOCK = threading.Lock()
+_X_GRAPHQL_FEATURES = {
+    "responsive_web_graphql_exclude_directive_enabled": True,
+    "verified_phone_label_enabled": False,
+    "creator_subscriptions_tweet_preview_api_enabled": True,
+    "responsive_web_graphql_timeline_navigation_enabled": True,
+    "responsive_web_graphql_skip_user_profile_image_extensions_enabled": False,
+    "c9s_tweet_anatomy_moderator_badge_enabled": True,
+    "tweetypie_unmention_optimization_enabled": True,
+    "responsive_web_edit_tweet_api_enabled": True,
+    "graphql_is_translatable_rweb_tweet_is_translatable_enabled": True,
+    "view_counts_everywhere_api_enabled": True,
+    "longform_notetweets_consumption_enabled": True,
+    "responsive_web_twitter_article_tweet_consumption_enabled": True,
+    "tweet_awards_web_tipping_enabled": False,
+    "creator_subscriptions_quote_tweet_preview_enabled": False,
+    "freedom_of_speech_not_reach_fetch_enabled": True,
+    "standardized_nudges_misinfo": True,
+    "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": True,
+    "rweb_video_timestamps_enabled": True,
+    "rweb_video_screen_enabled": False,
+    "rweb_cashtags_enabled": True,
+    "rweb_cashtags_composer_attachment_enabled": False,
+    "profile_label_improvements_pcf_label_in_post_enabled": True,
+    "responsive_web_profile_redirect_enabled": False,
+    "premium_content_api_read_enabled": False,
+    "communities_web_enable_tweet_community_results_fetch": True,
+    "responsive_web_grok_analyze_button_fetch_trends_enabled": False,
+    "responsive_web_grok_analyze_post_followups_enabled": False,
+    "responsive_web_jetfuel_frame": False,
+    "longform_notetweets_rich_text_read_enabled": True,
+    "longform_notetweets_inline_media_enabled": True,
+    "rweb_tipjar_consumption_enabled": True,
+    "responsive_web_enhance_cards_enabled": False,
+    "hidden_profile_subscriptions_enabled": True,
+    "subscriptions_verification_info_is_identity_verified_enabled": True,
+    "subscriptions_verification_info_verified_since_enabled": True,
+    "highlights_tweets_tab_ui_enabled": True,
+    "responsive_web_twitter_article_notes_tab_enabled": True,
+}
+
+
+def _x_query_cache_path() -> Path:
+    base = local_data_root()
+    return base / "x-graphql-ops.json"
+
+
+def _x_load_query_ids() -> dict[str, str]:
+    with _X_QUERY_LOCK:
+        path = _x_query_cache_path()
+        try:
+            if path.is_file():
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    for op in _X_DEFAULT_QUERY_IDS:
+                        val = str(saved.get(op) or "").strip()
+                        if val and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", val):
+                            _X_QUERY_IDS[op] = val
+        except (OSError, ValueError):
+            pass
+        return dict(_X_QUERY_IDS)
+
+
+def _x_discover_query_ids(opener) -> dict[str, str]:
+    """Refresh rotated X GraphQL queryId hashes from X's public main web bundle."""
+    discovered: dict[str, str] = {}
+    html = ""
+    for retry in range(2):
+        try:
+            req = Request("https://x.com/", headers={"User-Agent": DOUYIN_USER_AGENT, "Accept": "text/html"})
+            with opener.open(req, timeout=operation_wait(12)) as resp:
+                html = resp.read(MAX_HTML_BYTES).decode("utf-8", errors="replace")
+            if html:
+                break
+        except Exception:
+            if retry == 0:
+                time.sleep(0.4)
+    if html:
+        js_urls = re.findall(r"https://abs\.twimg\.com/responsive-web/client-web[^\"'\s>]*/main\.[A-Za-z0-9]+\.js", html)
+        for js_url in list(dict.fromkeys(js_urls))[:2]:
+            for retry in range(2):
+                try:
+                    js_req = Request(js_url, headers={"User-Agent": DOUYIN_USER_AGENT, "Referer": "https://x.com/"})
+                    with opener.open(js_req, timeout=operation_wait(18)) as jresp:
+                        bundle = jresp.read(16 * 1024 * 1024).decode("utf-8", errors="replace")
+                    for match in re.finditer(r'queryId:"([A-Za-z0-9_-]{8,64})",operationName:"(UserByScreenName|UserMedia|TweetResultByRestId)"', bundle):
+                        discovered[match.group(2)] = match.group(1)
+                    break
+                except Exception:
+                    if retry == 0:
+                        time.sleep(0.4)
+            if discovered:
+                break
+    if discovered:
+        with _X_QUERY_LOCK:
+            _X_QUERY_IDS.update(discovered)
+            try:
+                path = _x_query_cache_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_json(path, _X_QUERY_IDS)
+            except OSError:
+                pass
+    return _x_load_query_ids()
+
+
+def _x_screen_name_from_url(url: str) -> str:
+    normalized, platform = submission_url(url)
+    if platform != "x":
+        raise ArchiveError("invalid_url", "请提供有效的 X 作者主页链接。", 65)
+    path = _split_url(normalized).path.strip("/")
+    m = re.fullmatch(r"([A-Za-z0-9_]{1,32})", path)
+    if not m or m.group(1).lower() in X_RESERVED_PATHS:
+        raise ArchiveError("invalid_url", "无法从该链接中识别 X 用户名。", 65)
+    return m.group(1)
+
+
+def _x_load_cookie_jar(cookie_jar=None):
+    if cookie_jar is not None:
+        return cookie_jar
+    jar_path = platform_cookie_jar("x")
+    if not jar_path.is_file():
+        raise ArchiveError(
+            "reauthentication_required",
+            "未读取到 X 的登录态。请先在所选浏览器登录 x.com，再重新盘点或点击「导入浏览器 Cookie」。",
+            69,
+        )
+    jar = http.cookiejar.MozillaCookieJar(str(jar_path))
+    try:
+        jar.load(ignore_discard=True, ignore_expires=True)
+    except (OSError, http.cookiejar.LoadError) as exc:
+        raise ArchiveError("reauthentication_required", "X Cookie 文件损坏，请重新导入。", 69) from exc
+    return jar
+
+
+def _x_extract_tokens(jar) -> tuple[str, str]:
+    auth_token = ""
+    ct0 = ""
+    for cookie in jar:
+        dom = (cookie.domain or "").lower()
+        if "x.com" in dom or "twitter.com" in dom:
+            if cookie.name == "auth_token" and cookie.value:
+                auth_token = str(cookie.value)
+            elif cookie.name == "ct0" and cookie.value:
+                ct0 = str(cookie.value)
+    return auth_token, ct0
+
+
+def _x_opener(cookie_jar=None):
+    jar = _x_load_cookie_jar(cookie_jar)
+    auth_token, ct0 = _x_extract_tokens(jar)
+    if not auth_token or not ct0:
+        raise ArchiveError(
+            "reauthentication_required",
+            "未读取到有效的 X 登录态（缺少 auth_token 或 ct0）。请先在所选浏览器登录 x.com，再重新盘点。",
+            69,
+        )
+    opener = build_opener(
+        HTTPCookieProcessor(jar),
+        SafeRedirectHandler(X_WEB_HOSTS, (".x.com", ".twitter.com", ".twimg.com")),
+    )
+    return opener, jar, ct0
+
+
+def _x_graphql_get(opener, ct0: str, operation: str, variables: dict, *, field_toggles: dict | None = None, referer: str = "https://x.com/") -> dict:
+    ops = _x_load_query_ids()
+    refreshed = False
+    for attempt in range(3):
+        qid = ops.get(operation) or _X_DEFAULT_QUERY_IDS[operation]
+        params = {
+            "variables": json.dumps(variables, separators=(",", ":")),
+            "features": json.dumps(_X_GRAPHQL_FEATURES, separators=(",", ":")),
+        }
+        if field_toggles:
+            params["fieldToggles"] = json.dumps(field_toggles, separators=(",", ":"))
+        endpoint = f"https://x.com/i/api/graphql/{qid}/{operation}?{urlencode(params)}"
+        headers = {
+            "User-Agent": DOUYIN_USER_AGENT,
+            "Authorization": _X_PUBLIC_BEARER,
+            "x-csrf-token": ct0,
+            "x-twitter-auth-type": "OAuth2Session",
+            "x-twitter-active-user": "yes",
+            "x-twitter-client-language": "en",
+            "Accept": "*/*",
+            "Referer": referer,
+        }
+        req = Request(endpoint, headers=headers)
+        try:
+            with opener.open(req, timeout=operation_wait(20)) as resp:
+                raw = resp.read(MAX_HTML_BYTES + 1)
+        except HTTPError as exc:
+            if exc.code in {404, 422} and not refreshed:
+                refreshed = True
+                ops = _x_discover_query_ids(opener)
+                continue
+            if exc.code in {401, 403}:
+                raise ArchiveError("reauthentication_required", "X 登录态已失效，请在所选浏览器重新登录 x.com 后再试。", 69) from exc
+            if exc.code == 429:
+                raise ArchiveError("x_rate_limited", "X 接口触发频率限制，请等待 60 秒后再继续盘点。", 69) from exc
+            raise ArchiveError("x_api_failed", f"读取 X 数据失败（HTTP {exc.code}），请确认网络状况后重试。", 69) from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            if attempt == 0:
+                time.sleep(min(0.5, operation_wait(0.5)))
+                continue
+            raise ArchiveError("x_network_error", "连接 X 失败或超时，请确认网络状况后重试。", 69) from exc
+        if len(raw) > MAX_HTML_BYTES:
+            raise ArchiveError("response_too_large", "X 接口响应过大。", 69)
+        try:
+            payload = json.loads(raw.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            raise ArchiveError("reauthentication_required", "X 返回了非 JSON 响应，请确认登录态与网络状况。", 69) from exc
+        if not isinstance(payload, dict):
+            raise ArchiveError("x_api_invalid", "X 接口返回数据格式无效。", 69)
+        return payload
+    raise ArchiveError("x_api_failed", "读取 X 接口失败，请稍后重试。", 69)
+
+
+def _x_safe_media_url(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = _split_url(raw)
+        host = (parsed.hostname or "").rstrip(".").lower()
+        if parsed.scheme not in {"http", "https"} or not host:
+            return ""
+        if not host_allowed(host, X_MEDIA_EXACT_HOSTS, X_MEDIA_HOST_SUFFIXES):
+            return ""
+        return urlunsplit(("https", parsed.netloc, parsed.path, parsed.query, ""))
+    except Exception:
+        return ""
+
+
+def _x_photo_urls(media_url: str) -> tuple[list[str], list[str]]:
+    safe = _x_safe_media_url(media_url)
+    if not safe:
+        return [], []
+    parsed = _split_url(safe)
+    path = parsed.path
+    fmt = "jpg"
+    m = re.search(r"\.(jpg|jpeg|png|webp)$", path, re.IGNORECASE)
+    if m:
+        ext = m.group(1).lower()
+        fmt = "jpg" if ext == "jpeg" else ext
+        base_path = path[:m.start()]
+    else:
+        qs_map = dict(parse_qsl(parsed.query))
+        fmt = (qs_map.get("format") or "jpg").lower()
+        base_path = path
+    base = urlunsplit(("https", parsed.netloc, base_path, "", ""))
+    originals = [
+        f"{base}?format={fmt}&name=orig",
+        f"{base}?format={fmt}&name=4096x4096",
+        f"{base}?format={fmt}&name=large",
+    ]
+    previews = [f"{base}?format={fmt}&name=medium", f"{base}?format={fmt}&name=small"]
+    return list(dict.fromkeys(originals)), list(dict.fromkeys(previews))
+
+
+def _x_video_choices_from_media(entry: dict) -> list[dict]:
+    vinfo = entry.get("video_info") or {}
+    variants = vinfo.get("variants") or []
+    orig_info = entry.get("original_info") or {}
+    fallback_w = positive_number(orig_info.get("width"))
+    fallback_h = positive_number(orig_info.get("height"))
+    choices = []
+    for var in variants:
+        if not isinstance(var, dict):
+            continue
+        if str(var.get("content_type") or "").lower() != "video/mp4":
+            continue
+        u = _x_safe_media_url(var.get("url"))
+        if not u:
+            continue
+        bitrate = positive_number(var.get("bitrate"))
+        dim_match = re.search(r"/(\d{2,4})x(\d{2,4})/", u)
+        width = int(dim_match.group(1)) if dim_match else fallback_w
+        height = int(dim_match.group(2)) if dim_match else fallback_h
+        choices.append({"urls": [u], "width": width, "height": height, "bitrate": bitrate})
+    choices.sort(key=lambda c: (c.get("width", 0) * c.get("height", 0), c.get("bitrate", 0)), reverse=True)
+    return choices
+
+
+def _x_unwrap_tweet(node: object) -> dict | None:
+    if not isinstance(node, dict):
+        return None
+    if node.get("__typename") == "TweetWithVisibilityResults" and isinstance(node.get("tweet"), dict):
+        node = node["tweet"]
+    if node.get("__typename") == "TweetTombstone":
+        return None
+    if not isinstance(node.get("legacy"), dict):
+        return None
+    return node
+
+
+def _x_extract_user_fields(ures: dict, fallback_screen: str = "") -> tuple[str, str, str, str, str]:
+    """Support both X's newer core/avatar schema and legacy user schema."""
+    if not isinstance(ures, dict):
+        return "", fallback_screen, fallback_screen, "", ""
+    ucore = ures.get("core") if isinstance(ures.get("core"), dict) else {}
+    uleg = ures.get("legacy") if isinstance(ures.get("legacy"), dict) else {}
+    uavatar = ures.get("avatar") if isinstance(ures.get("avatar"), dict) else {}
+    rest_id = str(ures.get("rest_id") or "").strip()
+    screen_name = str(ucore.get("screen_name") or uleg.get("screen_name") or fallback_screen).strip()
+    name = str(ucore.get("name") or uleg.get("name") or screen_name or rest_id).strip()
+    raw_avatar = str(uavatar.get("image_url") or uleg.get("profile_image_url_https") or "").replace("_normal.", "_400x400.")
+    bio = str(uleg.get("description") or "").strip()
+    return rest_id, screen_name, name, _x_safe_media_url(raw_avatar), bio
+
+
+def _x_tweet_author_info(tweet: dict) -> tuple[str, str, str, str]:
+    core = (tweet.get("core") or {}).get("user_results") or {}
+    ures = core.get("result") or {}
+    legacy = tweet.get("legacy") or {}
+    rest_id, screen_name, name, avatar, _ = _x_extract_user_fields(ures)
+    if not rest_id:
+        rest_id = str(legacy.get("user_id_str") or "").strip()
+    if not name:
+        name = screen_name or rest_id
+    return rest_id, screen_name, name, avatar
+
+
+def _x_is_own_original_tweet(tweet: dict, creator_rest_id: str | None = None) -> bool:
+    """Only allow original media posts authored by the target user (no retweets/likes)."""
+    if not isinstance(tweet, dict):
+        return False
+    legacy = tweet.get("legacy") or {}
+    if not isinstance(legacy, dict):
+        return False
+    if legacy.get("retweeted_status_result") or legacy.get("retweeted_status"):
+        return False
+    text = str(legacy.get("full_text") or legacy.get("text") or "").strip()
+    if text.startswith("RT @"):
+        return False
+    if creator_rest_id:
+        author_id, _, _, _ = _x_tweet_author_info(tweet)
+        if author_id and author_id != str(creator_rest_id):
+            return False
+    return True
+
+
+def _x_parse_created_at(value: object) -> int | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        from email.utils import parsedate_to_datetime
+        return int(parsedate_to_datetime(raw).timestamp())
+    except Exception:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return int(dt.timestamp())
+        except Exception:
+            return None
+
+
+def _x_tweet_title(legacy: dict, fallback: str = "X 作品") -> str:
+    raw = str(legacy.get("full_text") or legacy.get("text") or "")
+    cleaned = re.sub(r"https?://t\.co/[A-Za-z0-9]+", "", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:90] if cleaned else fallback
+
+
+def _x_tweet_to_media(tweet: dict, *, creator_rest_id: str | None = None) -> dict | None:
+    if not _x_is_own_original_tweet(tweet, creator_rest_id):
+        return None
+    legacy = tweet.get("legacy") or {}
+    tid = str(tweet.get("rest_id") or legacy.get("id_str") or "").strip()
+    if not tid:
+        return None
+    ext = legacy.get("extended_entities") or legacy.get("entities") or {}
+    media_list = ext.get("media") or []
+    if not isinstance(media_list, list) or not media_list:
+        return None
+    items = []
+    for entry in media_list[:MAX_MEDIA_ITEMS]:
+        if not isinstance(entry, dict):
+            continue
+        mtype = str(entry.get("type") or "").lower()
+        orig_info = entry.get("original_info") or {}
+        sizes = entry.get("sizes") or {}
+        large_sz = sizes.get("large") or {}
+        width = positive_number(orig_info.get("width") or large_sz.get("w"))
+        height = positive_number(orig_info.get("height") or large_sz.get("h"))
+        if mtype == "photo":
+            img_urls, previews = _x_photo_urls(str(entry.get("media_url_https") or entry.get("media_url") or ""))
+            if not img_urls:
+                continue
+            items.append({
+                "kind": "image",
+                "has_still": True,
+                "has_motion": False,
+                "image_urls": img_urls,
+                "preview_urls": previews or img_urls[:1],
+                "width": width,
+                "height": height,
+            })
+        elif mtype in {"video", "animated_gif"}:
+            choices = _x_video_choices_from_media(entry)
+            if not choices:
+                continue
+            _, previews = _x_photo_urls(str(entry.get("media_url_https") or entry.get("media_url") or ""))
+            items.append({
+                "kind": "video",
+                "has_still": False,
+                "has_motion": False,
+                "video_choices": choices,
+                "preview_urls": previews,
+                "width": choices[0].get("width") or width,
+                "height": choices[0].get("height") or height,
+            })
+    if not items:
+        return None
+    if len(items) == 1 and items[0].get("kind") == "video":
+        v = items[0]
+        return {
+            "kind": "video",
+            "content_id": tid,
+            "item_count": 1,
+            "video_variants": v["video_choices"],
+            "cover_urls": v.get("preview_urls") or [],
+        }
+    return {
+        "kind": "image_gallery",
+        "content_id": tid,
+        "item_count": len(items),
+        "items": items,
+    }
+
+
+def _x_media_preview_urls(media: dict) -> list[str]:
+    urls = []
+    if media.get("kind") == "video":
+        urls.extend(media.get("cover_urls") or [])
+    for item in media.get("items") or []:
+        urls.extend(item.get("preview_urls") or item.get("image_urls") or [])
+        if len(urls) >= 4:
+            break
+    return list(dict.fromkeys(filter(None, urls)))[:4]
+
+
+def _x_syndication_token(tweet_id: str) -> str:
+    val = (int(tweet_id) / 1e15) * 3.141592653589793
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    integer = int(val)
+    frac = val - integer
+    out = []
+    if integer == 0:
+        out.append("0")
+    else:
+        n = integer
+        while n > 0:
+            out.append(digits[n % 36])
+            n //= 36
+        out.reverse()
+    out.append(".")
+    for _ in range(10):
+        frac *= 36
+        d = int(frac)
+        out.append(digits[d])
+        frac -= d
+    return re.sub(r"(0+|\.)", "", "".join(out)) or "1"
+
+
+def fetch_x_syndication_tweet(tweet_id: str) -> dict:
+    token = _x_syndication_token(tweet_id)
+    url = f"https://cdn.syndication.twimg.com/tweet-result?id={quote(str(tweet_id))}&lang=en&token={quote(token)}"
+    data, _, _ = fetch_limited(
+        url,
+        exact_hosts={"cdn.syndication.twimg.com"},
+        max_bytes=4 * 1024 * 1024,
+        headers={"User-Agent": DOUYIN_USER_AGENT, "Referer": "https://platform.twitter.com/"},
+    )
+    try:
+        payload = json.loads(data.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError as exc:
+        raise ArchiveError("guest_media_unavailable", "公开接口未返回有效的 X 作品数据。", 69) from exc
+    if not isinstance(payload, dict) or not payload.get("id_str"):
+        raise ArchiveError("guest_media_unavailable", "该推文可能需要登录后才能访问。", 69)
+    # Normalize syndication payload into standard tweet shape for _x_tweet_to_media
+    media_details = payload.get("mediaDetails") or []
+    user = payload.get("user") or {}
+    return {
+        "rest_id": str(payload.get("id_str") or tweet_id),
+        "core": {
+            "user_results": {
+                "result": {
+                    "rest_id": str(user.get("id_str") or ""),
+                    "legacy": {
+                        "screen_name": str(user.get("screen_name") or ""),
+                        "name": str(user.get("name") or ""),
+                        "profile_image_url_https": str(user.get("profile_image_url_https") or ""),
+                    },
+                }
+            }
+        },
+        "legacy": {
+            "id_str": str(payload.get("id_str") or tweet_id),
+            "full_text": str(payload.get("text") or ""),
+            "created_at": str(payload.get("created_at") or ""),
+            "extended_entities": {"media": media_details},
+        },
+    }
+
+
+def fetch_x_tweet(tweet_id: str, *, cookie_jar=None, public_only: bool = False) -> dict:
+    if public_only:
+        return fetch_x_syndication_tweet(tweet_id)
+    opener, _, ct0 = _x_opener(cookie_jar)
+    payload = _x_graphql_get(
+        opener, ct0, "TweetResultByRestId",
+        {"tweetId": str(tweet_id), "withCommunity": False, "includePromotedContent": False, "withVoice": False},
+        field_toggles={"withArticleRichContentState": True, "withArticlePlainText": False},
+        referer=f"https://x.com/i/status/{tweet_id}",
+    )
+    tweet = _x_unwrap_tweet(((payload.get("data") or {}).get("tweetResult") or {}).get("result"))
+    if not tweet:
+        raise ArchiveError("x_tweet_missing", "找不到该 X 推文，或需要登录对应账号后查看。", 69)
+    return tweet
+
+
+def _x_extract_timeline_tweets_and_cursor(payload: dict) -> tuple[list[dict], str]:
+    result = ((payload.get("data") or {}).get("user") or {}).get("result") or {}
+    timeline = ((result.get("timeline_v2") or result.get("timeline") or {}).get("timeline")) or {}
+    instructions = timeline.get("instructions") or []
+    tweets: list[dict] = []
+    bottom_cursor = ""
+
+    def visit_entry(entry: dict):
+        nonlocal bottom_cursor
+        if not isinstance(entry, dict):
+            return
+        entry_id = str(entry.get("entryId") or "")
+        content = entry.get("content") or {}
+        if content.get("cursorType") == "Bottom" or entry_id.startswith("cursor-bottom-"):
+            val = str(content.get("value") or "").strip()
+            if val:
+                bottom_cursor = val
+            return
+        item_content = content.get("itemContent") or {}
+        t_res = (item_content.get("tweet_results") or {}).get("result")
+        unwrapped = _x_unwrap_tweet(t_res)
+        if unwrapped:
+            tweets.append(unwrapped)
+        for mod_item in content.get("items") or []:
+            if not isinstance(mod_item, dict):
+                continue
+            inner = ((mod_item.get("item") or {}).get("itemContent") or {}).get("tweet_results") or {}
+            u2 = _x_unwrap_tweet(inner.get("result"))
+            if u2:
+                tweets.append(u2)
+
+    for inst in instructions:
+        if not isinstance(inst, dict):
+            continue
+        itype = inst.get("type")
+        if itype == "TimelineAddEntries":
+            for entry in inst.get("entries") or []:
+                visit_entry(entry)
+        elif itype == "TimelineAddToModule":
+            for mod_item in inst.get("moduleItems") or []:
+                if not isinstance(mod_item, dict):
+                    continue
+                inner = ((mod_item.get("item") or {}).get("itemContent") or {}).get("tweet_results") or {}
+                u2 = _x_unwrap_tweet(inner.get("result"))
+                if u2:
+                    tweets.append(u2)
+        elif itype == "TimelineReplaceEntry" and isinstance(inst.get("entry"), dict):
+            visit_entry(inst["entry"])
+    return tweets, bottom_cursor
+
+
+def x_creator_inventory(
+    url: str,
+    *,
+    cookie_jar=None,
+    include_profile: bool = True,
+    known_ids=(),
+    cursor: str = "",
+    max_items: int = X_BATCH_LIMIT,
+    existing_ids=(),
+    creator_override: dict | None = None,
+) -> tuple[dict, list[dict]]:
+    screen_name = _x_screen_name_from_url(url)
+    referer = f"https://x.com/{screen_name}"
+    opener, _, ct0 = _x_opener(cookie_jar)
+    known = {str(x) for x in known_ids if x}
+    seen_ids = {str(x) for x in existing_ids if x}
+
+    if creator_override and creator_override.get("id"):
+        creator = dict(creator_override)
+        rest_id = str(creator["id"])
+    else:
+        user_resp = _x_graphql_get(
+            opener, ct0, "UserByScreenName",
+            {"screen_name": screen_name, "withSafetyModeUserFields": True},
+            field_toggles={"withAuxiliaryUserLabels": False},
+            referer=referer,
+        )
+        ures = ((user_resp.get("data") or {}).get("user") or {}).get("result") or {}
+        rest_id, real_screen, display_name, avatar, bio = _x_extract_user_fields(ures, fallback_screen=screen_name)
+        if not rest_id:
+            raise ArchiveError("x_user_missing", f"找不到 X 用户 @{screen_name}，请检查链接是否正确。", 69)
+        creator = {
+            "id": rest_id,
+            "user_id": rest_id,
+            "name": display_name or real_screen,
+            "account": real_screen,
+            "bio": bio,
+            "avatar": avatar,
+            "url": f"https://x.com/{real_screen}",
+            "inventory_complete": False,
+        }
+
+    collected: list[dict] = []
+    cur = str(cursor or "")
+    seen_cursors = {cur} if cur else set()
+    has_more = False
+    target_limit = max(1, int(max_items or X_BATCH_LIMIT))
+    max_pages = 3 if not known else 1
+
+    for page_no in range(max_pages):
+        if page_no > 0:
+            operation_wait()
+            time.sleep(operation_wait(0.6))
+        variables = {
+            "userId": rest_id,
+            "count": 20,
+            "includePromotedContent": False,
+            "withClientEventToken": False,
+            "withBirdwatchNotes": False,
+            "withVoice": True,
+            "withV2Timeline": True,
+        }
+        if cur:
+            variables["cursor"] = cur
+        media_resp = _x_graphql_get(opener, ct0, "UserMedia", variables, referer=f"{creator['url']}/media")
+        tweets, next_cursor = _x_extract_timeline_tweets_and_cursor(media_resp)
+        hit_known = False
+        new_in_page = 0
+        for tweet in tweets:
+            legacy = tweet.get("legacy") or {}
+            tid = str(tweet.get("rest_id") or legacy.get("id_str") or "").strip()
+            if not tid:
+                continue
+            if known and tid in known:
+                hit_known = True
+                continue
+            if tid in seen_ids:
+                continue
+            media = _x_tweet_to_media(tweet, creator_rest_id=rest_id)
+            if not media:
+                continue
+            seen_ids.add(tid)
+            new_in_page += 1
+            _, t_screen, _, _ = _x_tweet_author_info(tweet)
+            t_user = t_screen or creator.get("account") or screen_name
+            collected.append({
+                "id": tid,
+                "url": f"https://x.com/{t_user}/status/{tid}",
+                "title": _x_tweet_title(legacy, "X 作品"),
+                "published_at": _x_parse_created_at(legacy.get("created_at")),
+                "media_kind": media["kind"],
+                "media_item_count": media["item_count"],
+                "x_media": media,
+                "preview_urls": _x_media_preview_urls(media),
+                "child_job_id": None,
+            })
+        if hit_known or not next_cursor or next_cursor in seen_cursors or (not tweets and new_in_page == 0):
+            has_more = False
+            cur = ""
+            break
+        seen_cursors.add(next_cursor)
+        cur = next_cursor
+        has_more = True
+        if len(collected) >= target_limit:
+            break
+
+    batch = collected[:target_limit]
+    overflow = collected[target_limit:]
+    more_available = bool(overflow or has_more)
+    creator["inventory_complete"] = not more_available
+    creator["x_pagination"] = {
+        "cursor": cur,
+        "has_more": more_available,
+        "pending_buffer": overflow,
+        "batch_limit": X_BATCH_LIMIT,
+        "cooldown_seconds": X_COOLDOWN_SECONDS,
+    }
+    return creator, batch
+
+
+def _download_x_media_url(url: str, target: Path, referer: str, *, max_bytes: int) -> None:
+    safe_url = _x_safe_media_url(url)
+    if not safe_url:
+        raise ArchiveError("invalid_media_url", "X 媒体地址无效。", 69)
+    assert_public_dns(_split_url(safe_url).hostname or "")
+    headers = {"User-Agent": DOUYIN_USER_AGENT, "Referer": referer or "https://x.com/"}
+    opener = build_opener(SafeRedirectHandler(X_MEDIA_EXACT_HOSTS, X_MEDIA_HOST_SUFFIXES))
+    temporary = target.with_suffix(target.suffix + ".part")
+    temporary.unlink(missing_ok=True)
+    transfer_started = time.monotonic()
+    last_error = None
+    for attempt in range(2):
+        operation_wait()
+        try:
+            if _download_with_persistent_https(
+                safe_url,
+                target,
+                referer=headers["Referer"],
+                max_bytes=max_bytes,
+                extra_headers={"User-Agent": DOUYIN_USER_AGENT},
+                exact_hosts=X_MEDIA_EXACT_HOSTS,
+                suffixes=X_MEDIA_HOST_SUFFIXES,
+                allow_ranges=False,
+                raise_http_error=True,
+            ):
+                return
+            with opener.open(Request(safe_url, headers=headers), timeout=operation_wait(30)) as response:
+                final_host = (_split_url(response.geturl()).hostname or "").lower()
+                if not host_allowed(final_host, X_MEDIA_EXACT_HOSTS, X_MEDIA_HOST_SUFFIXES):
+                    raise ArchiveError("redirect_blocked", "X 媒体跳转到了非允许域名。", 69)
+                length = response.headers.get("Content-Length")
+                if length and length.isdecimal() and int(length) > max_bytes:
+                    raise ArchiveError("response_too_large", "X 媒体超过允许大小。", 69)
+                expected = whole_media_size(response.status, response.headers)
+                with temporary.open("wb") as output:
+                    size = copy_media_stream(response, output, max_bytes, transfer_started)
+                if expected is not None and size != expected:
+                    raise ArchiveError("media_download_incomplete", "X 媒体下载不完整。", 69)
+                temporary.replace(target)
+                return
+        except ArchiveError:
+            temporary.unlink(missing_ok=True)
+            raise
+        except HTTPError as exc:
+            temporary.unlink(missing_ok=True)
+            last_error = ArchiveError("media_download_failed", f"X 媒体下载失败（HTTP {exc.code}）。", 69)
+            if exc.code in {403, 404, 410}:
+                raise last_error from exc
+        except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            temporary.unlink(missing_ok=True)
+            last_error = ArchiveError("media_download_failed", "X 媒体下载超时或连接中断，请确认网络状况。", 69)
+        if attempt == 0:
+            time.sleep(min(0.6, operation_wait(0.6)))
+    raise last_error or ArchiveError("media_download_failed", "X 媒体下载失败，请确认网络状况后重试。", 69)
+
+
+def _download_x_video(urls: list[str], target: Path, referer: str) -> None:
+    last_error = None
+    for url in dict.fromkeys(filter(None, urls)):
+        try:
+            _download_x_media_url(url, target, referer, max_bytes=MAX_INPUT_MEDIA_BYTES)
+            if valid_media_file(target, "video"):
+                return
+        except ArchiveError as exc:
+            last_error = exc
+        target.unlink(missing_ok=True)
+    if isinstance(last_error, ArchiveError):
+        raise last_error
+    raise ArchiveError("video_missing", "X 视频无法下载。", 69)
+
+
+def download_x_still(urls: list[str], target: Path, referer: str, expected: tuple[int, int], *, allow_lower=False) -> tuple[tuple[int, int], str, bool]:
+    best = None
+    best_rank = None
+    for url in dict.fromkeys(filter(None, urls)):
+        temporary = target.with_suffix(".part")
+        try:
+            _download_x_media_url(url, temporary, referer, max_bytes=MAX_SOURCE_IMAGE_BYTES)
+            data = temporary.read_bytes()
+            suffix = media_extension_from_bytes("", url, data)
+            if suffix == ".bin":
+                continue
+            size = image_size(data)
+        except (ArchiveError, OSError, ValueError):
+            temporary.unlink(missing_ok=True)
+            continue
+        is_orig = "name=orig" in url or "name=4096x4096" in url
+        rank = (size[0] * size[1], is_orig, len(data))
+        if best is None or rank > best_rank:
+            if best:
+                best[0].unlink(missing_ok=True)
+            best = (temporary, size, suffix, is_orig)
+            best_rank = rank
+        else:
+            temporary.unlink(missing_ok=True)
+        if is_orig and (not all(expected) or matches_dimensions(size, expected)):
+            break
+    if not best:
+        raise ArchiveError("image_missing", "X 原图无法下载，请确认网络状况后重试。", 69)
+    temporary, size, suffix, is_orig = best
+    if all(expected) and not matches_dimensions(size, expected) and not allow_lower and not is_orig:
+        temporary.unlink(missing_ok=True)
+        raise ArchiveError("image_resolution_unavailable", f"作品标注 {expected[0]}×{expected[1]}，目前只能取得 {size[0]}×{size[1]}，已跳过低清图片。", 69)
+    os.replace(temporary, target)
+    return size, suffix, is_orig
+
+
+def x_work_media(manifest: dict, *, refresh: bool = False, cookie_jar=None) -> tuple[dict | None, dict, str]:
+    frozen = manifest.get("x_media") if isinstance(manifest.get("x_media"), dict) else {}
+    title = str(manifest.get("title") or "X 作品").strip()
+    if frozen and not refresh:
+        return None, frozen, title
+    tid = str(manifest.get("content_id") or submission_content_id("x", str(manifest.get("source") or ""))).strip()
+    if tid:
+        try:
+            detail = fetch_x_tweet(tid, cookie_jar=cookie_jar, public_only=bool(manifest.get("guest_only")))
+            fresh = _x_tweet_to_media(detail)
+            if fresh:
+                legacy = detail.get("legacy") or {}
+                return detail, fresh, _x_tweet_title(legacy, title)
+        except ArchiveError:
+            if frozen:
+                return None, frozen, title
+            raise
+    if frozen:
+        return None, frozen, title
+    raise ArchiveError("x_media_missing", "该 X 作品没有可下载的图片或视频。", 69)
+
+
+def process_x_work(manifest: dict, manifest_path: Path, root: Path) -> dict:
+    allow_lower = bool(manifest.get("allow_lower_quality"))
+    jar = None
+    if not manifest.get("guest_only"):
+        try:
+            jar = _x_load_cookie_jar()
+        except ArchiveError:
+            if not manifest.get("x_media"):
+                raise
+    _, media, title = x_work_media(manifest, refresh=not bool(manifest.get("x_media")), cookie_jar=jar)
+    content_id = str(media.get("content_id") or manifest.get("content_id") or submission_content_id("x", str(manifest["source"])))
+    referer = str(manifest.get("source") or f"https://x.com/i/status/{content_id}")
+
+    if media.get("kind") == "video":
+        work_dir = manifest_path.parent / "work"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        source_video = work_dir / "source.mp4"
+        quality = download_best_video(
+            media.get("video_variants") or [], source_video, referer,
+            _download_x_video, allow_lower=allow_lower,
+        )
+        info = {"id": content_id, "title": title, "webpage_url": referer, "_video_quality": quality}
+        result = finalize_video_content(manifest, manifest_path, root, info, source_video, "x_web_video")
+        result["x_media"] = media
+        write_json(manifest_path, result)
+        return result
+
+    items = [it for it in (media.get("items") or []) if isinstance(it, dict)]
+    if not items:
+        raise ArchiveError("x_media_missing", "该 X 作品没有可归档的图片或视频。", 69)
+    output_dir, prefix = work_archive_layout(root, manifest, "x", title, content_id)
+    stage = manifest_path.parent / "work" / "x-media"
+    stage.mkdir(parents=True, exist_ok=True)
+
+    def _stage_x_item(indexed_item):
+        idx, item = indexed_item
+        if item.get("video_choices"):
+            vtmp = stage / f"vid-{idx:03d}.mp4"
+            vqual = download_best_video(item["video_choices"], vtmp, referer, _download_x_video, allow_lower=allow_lower)
+            vtarget = output_dir / (f"{prefix}--视频{idx:03d}.mp4" if prefix else f"视频/{idx:03d}.mp4")
+            return ("video", vtmp, vtarget, vqual, (0, 0), True)
+        expected = (positive_number(item.get("width")), positive_number(item.get("height")))
+        img_tmp = stage / f"img-{idx:03d}.tmp"
+        actual, suffix, is_orig = download_x_still(
+            item.get("image_urls") or [], img_tmp, referer, expected, allow_lower=allow_lower,
+        )
+        img_target = output_dir / (f"{prefix}--图{idx:03d}{suffix}" if prefix else f"图片/{idx:03d}{suffix}")
+        return ("image", img_tmp, img_target, {
+            "width": actual[0], "height": actual[1],
+            "source_quality": "orig" if is_orig else "large",
+            "non_highest": all(expected) and not matches_dimensions(actual, expected) and not is_orig,
+        }, expected, is_orig)
+
+    staged = _run_bounded_tasks(_GALLERY_ITEM_POOL, 4, _stage_x_item, enumerate(items, 1))
+
+    outputs = []
+    for role, source, target, quality, expected, is_orig in staged:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if role == "image":
+            kept, size, retained = commit_image(source, target, (quality["width"], quality["height"]))
+            target = kept
+            quality["width"], quality["height"] = size
+            quality["non_highest"] = all(expected) and not matches_dimensions(size, expected) and not is_orig
+            quality["source_match"] = not retained and is_orig and not quality["non_highest"]
+            if retained:
+                quality["retained_existing"] = True
+        else:
+            quality = commit_video(source, target, quality)
+        outputs.append({**output_record(root, target, role), **quality})
+
+    manifest.update({
+        "status": "completed",
+        "updated_at": utc_now(),
+        "completed_at": utc_now(),
+        "title": title,
+        "content_id": content_id,
+        "content_type": media["kind"],
+        "canonical_url": referer,
+        "route": "x_web_media",
+        "media_quality_revision": MEDIA_QUALITY_REVISION,
+        "non_highest": any(record.get("non_highest") for record in outputs),
+        "output_dir": archive_relative(root, output_dir),
+        "outputs": outputs,
+        "x_media": media,
+    })
     manifest.pop("error", None)
     write_json(manifest_path, manifest)
     return manifest
@@ -8774,38 +11849,45 @@ def build_parser() -> argparse.ArgumentParser:
 
 def self_check(root: Path) -> dict:
     root.mkdir(parents=True, exist_ok=True)
-    validate_https_url("https://www.douyin.com/user/example", {"www.douyin.com"})
+    validate_https_url("https://mp.weixin.qq.com/s/example", ARTICLE_HOSTS)
     try:
-        validate_https_url("http://127.0.0.1/test", {"www.douyin.com"})
+        validate_https_url("http://127.0.0.1/test", ARTICLE_HOSTS)
     except ArchiveError:
         pass
     else:
         raise ArchiveError("self_check_failed", "URL 边界检查失败。", 70)
     expected_platforms = {
+        "https://weixin.qq.com/sph/example": "wechat_channels",
+        "https://mp.weixin.qq.com/s/example": "wechat_official_account",
+        "https://b23.tv/example": "bilibili",
         "http://xhslink.cn/o/example": "xiaohongshu",
-        "https://www.rednote.com/explore/1234567890abcdef12345678": "xiaohongshu",
         "https://v.douyin.com/example/": "douyin",
-        "https://weibo.com/u/1234567890": "weibo",
     }
     for url, expected in expected_platforms.items():
         if submission_url(url)[1] != expected:
             raise ArchiveError("self_check_failed", f"平台识别检查失败：{expected}", 70)
     core = transparent_core_root()
-    if str(core) not in sys.path:
-        sys.path.insert(0, str(core))
+    sys.path.insert(0, str(core))
     try:
         from yt_dlp import YoutubeDL  # type: ignore[import-not-found]  # noqa: F401
     except ImportError as exc:
         raise ArchiveError("transparent_core_invalid", "透明派生核心无法加载。", 69) from exc
+    model = Path(os.environ.get("WECHAT_WHISPER_MODEL", "").strip() or root / "models" / "ggml-small.bin").expanduser()
     return {
         "ok": True,
         "version": VERSION,
         "platform": sys.platform,
-        "supported_platforms": ["douyin", "xiaohongshu", "weibo"],
+        "wechat_support": (
+            "experimental_enabled" if os.name == "nt" and windows_experimental_wechat_enabled()
+            else "unsupported" if os.name == "nt"
+            else "supported"
+        ),
         "archive_root": str(root),
-        "enabled": (os.environ.get("WORKS_ARCHIVE_ENABLED") or os.environ.get("WECHAT_ARCHIVE_ENABLED") or "").strip().lower() in {"1", "true", "yes"},
+        "enabled": os.environ.get("WECHAT_ARCHIVE_ENABLED", "").strip().lower() in {"1", "true", "yes"},
         "transparent_core": str(core),
         "ffmpeg": shutil.which("ffmpeg"),
+        "whisper_cli": shutil.which("whisper-cli"),
+        "whisper_model": str(model) if model.is_file() else None,
     }
 
 

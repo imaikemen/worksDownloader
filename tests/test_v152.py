@@ -46,11 +46,13 @@ class DownloaderTests(unittest.TestCase):
                     patch.object(app_runtime, "CONFIG_PATH", settings), patch.object(engine, "_DESTINATION", destination):
                 self.assertEqual(engine.get_archive_root("douyin"), destination / "抖音")
                 self.assertEqual(engine.get_archive_root("xiaohongshu"), destination / "rednote")
+                self.assertEqual(engine.get_archive_root("bilibili"), destination / "B站")
                 new_base = base / "新下载库"
                 engine.set_archive_root(str(new_base))
                 self.assertEqual(engine.get_archive_root("douyin"), new_base / "抖音")
                 self.assertEqual(engine.get_archive_root("xiaohongshu"), new_base / "小红书")
                 self.assertEqual(engine.get_archive_root("weibo"), new_base / "微博")
+                self.assertEqual(engine.get_archive_root("bilibili"), new_base / "B站")
 
     def test_douyin_uses_highest_frozen_bitrate(self):
         aweme = {"aweme_id": "1234567890123456789", "video": {"bit_rate": [

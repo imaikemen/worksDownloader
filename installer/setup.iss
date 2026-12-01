@@ -1,12 +1,12 @@
-﻿; Inno Setup 6 Script for 作品鉴赏downloader V1.0.1
+﻿; Inno Setup 6 Script for WorksDownloader v2.0.0 Public
 ; Supports both GitHub Actions CI and local builds via -DExeSource=...
 
 #define MyAppName "作品鉴赏downloader"
-#define MyAppVersion "1.0.1"
-#define MyAppExeName "作品鉴赏downloader-V1.0.1.exe"
+#define MyAppVersion "2.0.0"
+#define MyAppExeName "WorksDownloader-v2.0.0-Public.exe"
 #define MyAppPublisher "WorksAppreciationDownloader Open Source"
 #ifndef ExeSource
-  #define ExeSource "..\dist\作品鉴赏downloader-V1.0.1.exe"
+  #define ExeSource "..\dist\WorksDownloader-v2.0.0-Public.exe"
 #endif
 #ifndef OutputDirPath
   #define OutputDirPath "..\dist\installer"
@@ -16,7 +16,7 @@
 AppId={{8E7C4E5A-9D42-4B7C-A9E4-10104E6D8A01}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} V{#MyAppVersion}
+AppVerName={#MyAppName} v{#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
@@ -24,8 +24,9 @@ AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 LicenseFile=..\LICENSE
+SetupIconFile=..\app_icon.ico
 OutputDir={#OutputDirPath}
-OutputBaseFilename=作品鉴赏downloader-V{#MyAppVersion}-Setup
+OutputBaseFilename=WorksDownloader-v{#MyAppVersion}-Setup
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern

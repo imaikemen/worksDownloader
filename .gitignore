@@ -1,0 +1,44 @@
+# Python & Build Artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+*.exe
+*.msi
+*.zip
+*.7z
+
+# Third-party downloaded runtime binaries (prepared by scripts/prepare_runtime.py)
+runtime/
+core/vendor/
+node_modules/
+
+# Local User Data, Cookies, Captures & Logs (NEVER commit!)
+AppData/
+*.sqlite
+*.sqlite3
+*.db
+cookies*.txt
+favorite-authors.json
+settings.json
+x-graphql-ops.json
+x-rate-limit.json
+instance-*.json
+.archive_root
+logs/
+*.log
+*.har
+*.pcap
+.env
+.env.*
+
+# IDE / OS junk
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

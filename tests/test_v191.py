@@ -1,4 +1,4 @@
-﻿import io
+import io
 import json
 import tempfile
 import unittest
@@ -212,9 +212,9 @@ class V191Tests(unittest.TestCase):
         self.assertEqual(CORE._redbook_backend(norm), "xhs")
         self.assertEqual(CORE._redbook_domain("xhs"), "www.xiaohongshu.com")
 
-        self.assertRegex(app_runtime.VERSION, r"^1\.\d+\.\d+$")
+        self.assertRegex(app_runtime.VERSION, r"^\d+\.\d+\.\d+$")
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn(f"<title>作品鉴赏downloader V{app_runtime.VERSION}</title>", html)
+        self.assertIn(f"<title>作品下载助手 v{app_runtime.VERSION}</title>", html)
         self.assertIn("/api/author-avatar", html)
         self.assertIn('data-action="pin"', html)
         self.assertIn("favorite-drag-handle", html)

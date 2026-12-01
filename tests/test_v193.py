@@ -1,4 +1,4 @@
-﻿import tempfile
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -58,10 +58,10 @@ class V193Tests(unittest.TestCase):
                 favorite_authors.keep("empty", {**partial_manifest, "inventory": {"complete": False, "captured_at": "2026-11-22T10:00:00Z", "items": []}})
 
     def test_v193_single_char_favorite_search_and_version_markers(self):
-        self.assertRegex(app_runtime.VERSION, r"^1\.\d+\.\d+$")
+        self.assertRegex(app_runtime.VERSION, r"^\d+\.\d+\.\d+$")
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn(f"<title>作品鉴赏downloader V{app_runtime.VERSION}</title>", html)
-        self.assertIn(f"<h1>作品鉴赏downloader V{app_runtime.VERSION}</h1>", html)
+        self.assertIn(f"<title>作品下载助手 v{app_runtime.VERSION}</title>", html)
+        self.assertIn(f"<h1>作品下载助手 v{app_runtime.VERSION}</h1>", html)
         self.assertIn("if (!q || !favoriteAuthors.length)", html)
         self.assertNotIn("if (q.length < 2) {\n      lastMatches = [];", html)
         self.assertIn('class="disclaimer-banner"', html)

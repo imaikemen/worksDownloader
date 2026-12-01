@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import io
 import json
 import tempfile
@@ -128,10 +128,10 @@ class V189XhsCloudOriginalTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "image_resolution_unavailable")
 
     def test_v189_version_and_favorite_list_ui_structure(self):
-        self.assertRegex(app_runtime.VERSION, r"^1\.\d+\.\d+$")
+        self.assertRegex(app_runtime.VERSION, r"^\d+\.\d+\.\d+$")
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn(f"<title>作品鉴赏downloader V{app_runtime.VERSION}</title>", html)
-        self.assertIn(f"<h1>作品鉴赏downloader V{app_runtime.VERSION}</h1>", html)
+        self.assertIn(f"<title>作品下载助手 v{app_runtime.VERSION}</title>", html)
+        self.assertIn(f"<h1>作品下载助手 v{app_runtime.VERSION}</h1>", html)
         self.assertIn('id="favorite-authors" class="favorites-list"', html)
         self.assertIn("overflow-y:auto", html)
         # Ensure .favorite-update is inline rather than position:absolute overlapping IDs

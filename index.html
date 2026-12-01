@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>作品鉴赏downloader V1.0.1</title>
+<title>作品下载助手 v2.0.0</title>
+<link rel="icon" href="/favicon.ico">
 <style>
   :root{
-    --bg:#f6f8fb; --panel:#ffffff; --text:#1f2937; --muted:#64748b;
+    --bg:#f5f7fb; --panel:#ffffff; --text:#1f2937; --muted:#64748b;
     --line:#e5e7eb; --accent:#ef4444; --accent-d:#dc2626;
-    --tint:#fef2f2; --card:#ffffff; --shadow:0 2px 6px rgba(15,23,42,.06);
+    --tint:#fef2f2; --card:#ffffff; --shadow:0 4px 16px rgba(15,23,42,.05);
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
@@ -25,8 +26,57 @@
     color:#fff;padding:18px 22px;display:flex;align-items:center;gap:12px;
     box-shadow:0 2px 10px rgba(239,68,68,.18);}
   header.app h1{font-size:18px;margin:0;font-weight:600;letter-spacing:.5px}
-  header.app .badge{background:rgba(255,255,255,.22);padding:3px 10px;border-radius:999px;
-    font-size:11px;font-weight:500;letter-spacing:.5px}
+  header.app .badge{background:rgba(255,255,255,.22);padding:4px 11px;border-radius:999px;
+    font-size:11.5px;font-weight:600;letter-spacing:.4px}
+  .header-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+  .help-btn{position:relative;width:30px;height:30px;border-radius:50%;border:1.5px solid rgba(255,255,255,.65);
+    background:rgba(255,255,255,.16);color:#fff;font-weight:700;font-size:15px;line-height:1;
+    display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;
+    transition:background .15s,transform .15s,border-color .15s}
+  .help-btn:hover{background:rgba(255,255,255,.3);border-color:#fff;transform:translateY(-1px)}
+  .help-btn::after{content:attr(data-tip);position:absolute;top:calc(100% + 8px);right:0;
+    background:#0f172a;color:#fff;font-size:12px;font-weight:500;padding:4px 10px;border-radius:6px;
+    white-space:nowrap;opacity:0;pointer-events:none;transform:translateY(-4px);
+    transition:opacity .15s,transform .15s;box-shadow:0 6px 16px rgba(15,23,42,.22);z-index:1200}
+  .help-btn:hover::after,.help-btn:focus-visible::after{opacity:1;transform:translateY(0)}
+  .help-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:10px;max-height:62vh;overflow:auto;padding-right:4px}
+  .help-item{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:11px 14px;font-size:13px;line-height:1.68;color:#334155}
+  .help-item-title{font-weight:700;color:#0f172a;margin-bottom:4px;font-size:13.5px}
+  .download-limit-note{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:8px;
+    background:#fffbeb;border:1px solid #fde68a;color:#b45309;font-size:12.5px;line-height:1.4}
+  .progress-control-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+  .btn-pause{border-color:#fca5a5 !important;color:#dc2626 !important;background:#fef2f2 !important}
+  .btn-pause:hover:not(:disabled){background:#fee2e2 !important}
+  .favorite-avatar-btn{border:none;padding:0;background:transparent;cursor:pointer;border-radius:50%;
+    transition:transform .15s,box-shadow .15s;flex:0 0 44px}
+  .favorite-avatar-btn:hover{transform:scale(1.06);box-shadow:0 0 0 3px rgba(239,68,68,.24)}
+  .author-hist-list{display:flex;flex-direction:column;gap:10px;max-height:56vh;overflow:auto;padding-right:4px}
+  .author-hist-item{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid #e2e8f0;
+    border-radius:10px;padding:10px 12px}
+  .author-hist-item.is-current{border-color:#fca5a5;background:#fffafa}
+  .author-hist-avatar{position:relative;width:48px;height:48px;flex:0 0 48px;border-radius:50%;
+    background:#fef2f2;color:#dc2626;display:grid;place-items:center;font-weight:700;font-size:16px;overflow:hidden;border:1px solid #e2e8f0}
+  .author-hist-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .author-hist-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;font-size:12.5px}
+  .author-hist-name{font-weight:700;color:#0f172a;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .author-hist-tag{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:#fef2f2;color:#dc2626;border:1px solid #fecaca}
+  .author-hist-meta{color:#475569;display:flex;gap:10px;flex-wrap:wrap;font-size:12px}
+  .author-hist-time{color:#94a3b8;font-size:11.5px}
+  .first-path-box{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:14px 16px;
+    font-size:13px;line-height:1.65;color:var(--text);margin-bottom:14px;word-break:break-word}
+  .first-path-box code{display:inline;padding:1px 6px;border-radius:5px;
+    background:#fff;border:1px solid #e2e8f0;font-family:Consolas,ui-monospace,monospace;font-size:12px;color:#0f172a;white-space:nowrap}
+  .first-path-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+  .ext-guide-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0}
+  .ext-guide-card{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}
+  .ext-guide-card-title{font-weight:700;font-size:13px;color:#0f172a;margin-bottom:6px}
+  .ext-guide-card ul{margin:0;padding-left:16px;font-size:12.5px;line-height:1.7;color:#334155}
+  .ext-guide-step{margin:6px 0;font-size:13px;line-height:1.65;color:#1e293b}
+  .ext-guide-tip{margin-top:8px;padding:8px 10px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px;line-height:1.6}
+  .cookie-links{font-size:12px;color:var(--muted);margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .cookie-links a{color:var(--accent);text-decoration:none}
+  .cookie-links a:hover{text-decoration:underline}
+  @media (max-width:640px){.ext-guide-grid{grid-template-columns:1fr}}
 
   /* ===== 顶部免责声明条 & 启动免责声明弹窗 ===== */
   .disclaimer-banner{background:#fffbeb;border-bottom:1px solid #fde68a;color:#92400e;
@@ -165,11 +215,21 @@
   .favorite-platform.douyin{background:#f8fafc;color:#0f172a;border-color:#cbd5e1}
   .favorite-platform.xiaohongshu{background:#fff1f2;color:#be123c;border-color:#fecdd3}
   .favorite-platform.weibo{background:#fff7ed;color:#c2410c;border-color:#fed7aa}
-  .first-path-box{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 14px;
-    font-size:13px;color:var(--text);margin-bottom:16px;word-break:break-all}
-  .first-path-box code{display:block;margin-top:6px;padding:7px 10px;border-radius:8px;
-    background:#fff;border:1px solid #e2e8f0;font-size:12.5px;color:#0f172a}
-  .first-path-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+  .favorite-platform.x{background:#0f172a;color:#ffffff;border-color:#0f172a}
+  .favorite-platform.bilibili{background:#fdf2f8;color:#db2777;border-color:#fbcfe8}
+  .x-network-float{position:fixed;top:74px;right:24px;z-index:1150;max-width:340px;
+    background:#fffbeb;border:1.5px solid #f59e0b;border-radius:12px;padding:12px 14px;
+    box-shadow:0 12px 30px rgba(15,23,42,.16);display:flex;align-items:flex-start;gap:10px;color:#92400e}
+  .x-network-float[hidden]{display:none}
+  .x-network-float-ico{font-size:18px;line-height:1.2;flex:0 0 auto}
+  .x-network-float-body{min-width:0;flex:1}
+  .x-network-float-title{font-size:13.5px;font-weight:700;color:#b45309;margin-bottom:2px}
+  .x-network-float-sub{font-size:12px;color:#92400e;line-height:1.45}
+  .x-network-float-close{border:none;background:transparent;color:#b45309;cursor:pointer;
+    font-size:16px;line-height:1;padding:2px 4px;border-radius:6px;flex:0 0 auto}
+  .x-network-float-close:hover{background:#fef3c7}
+  .x-continue-btn.ready{border-color:#0f172a;color:#0f172a;font-weight:600}
+  .x-continue-btn.ready:hover{border-color:var(--accent);color:var(--accent)}
   .favorite-name{font-weight:650;font-size:14px;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:250px}
   .favorite-update{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;max-width:100%;
     border-radius:999px;background:#fef2f2;color:#dc2626;border:1px solid #fecaca;
@@ -424,34 +484,37 @@
 <body>
 
 <header class="app">
-  <h1>作品鉴赏downloader V1.0.1</h1>
-  <span class="badge" id="status-badge" style="margin-left:auto">检测中…</span>
+  <img src="/app-icon.png" alt="" width="28" height="28" style="border-radius:7px;object-fit:cover;box-shadow:0 2px 6px rgba(0,0,0,.18)" onerror="this.hidden=true">
+  <h1>作品下载助手 v2.0.0</h1>
+  <div class="header-right">
+    <button type="button" class="help-btn" id="btn-help" data-tip="帮助" aria-label="帮助">?</button>
+    <span class="badge" id="status-badge">检测中…</span>
+  </div>
 </header>
 <div class="disclaimer-banner" role="note" aria-label="免责声明">
   <strong>免责声明：</strong>
-  <span>本软件仅用于个人学习、技术研究与创作者备份自有公开作品，不绕过任何付费或私密权限。请遵守法律法规与平台规则，严禁用于商业用途或二次侵权传播；如涉及侵权或版权异议，请于 <b>24 小时内</b> 立即删除，一切法律责任由使用者自行承担。</span>
+  <span>仅限个人学习、技术研究与创作者备份自有公开作品，严禁商业用途或二次侵权传播，涉权请于 <b>24 小时内</b> 删除。详情可点右上角「?」查看帮助。</span>
 </div>
 
 <div class="container">
 
   <!-- 输入作者主页链接 -->
   <div class="panel">
-    <h2>1. 输入作者主页链接</h2>
+    <h2>1. 输入作者主页或作品链接</h2>
     <div class="row">
       <input id="url" class="grow" type="text"
-        placeholder="粘贴抖音、小红书、微博的作者主页或单个作品链接">
+        placeholder="粘贴抖音、小红书、微博、X、B站的作者主页或单个作品链接">
       <button id="btn-inspect" class="primary" style="padding:9px 26px">盘点作品</button>
-      <button id="btn-guest-inspect" class="ghost" title="通过读取作者主页或单个作品的公开数据">免登录盘点</button>
+      <button id="btn-guest-inspect" class="ghost" title="读取公开页面数据，无需登录">免登录盘点</button>
     </div>
     <div id="inspect-status" class="status" role="status" hidden></div>
-    <div class="desc">单个视频优先读取公开页面。作者主页和平台限制的作品使用所选浏览器的会话。盘点时间取决于网络、作者作品数量等多方面因素，请耐心等待。</div>
     <section class="favorites" aria-labelledby="favorites-title">
       <div class="favorites-head">
         <div class="favorites-head-left">
           <h3 id="favorites-title">常看作者</h3>
           <span class="favorites-count" id="favorite-count" hidden></span>
           <span class="favorites-pin-count" id="favorite-pin-count" hidden></span>
-          <span class="favorites-tip" id="favorite-tip" hidden>长按卡片或拖左侧手柄可排序，点图钉可置顶固定</span>
+          <span class="favorites-tip" id="favorite-tip" hidden></span>
         </div>
         <div class="favorites-head-right">
           <div class="search-box" id="favorite-search-box" hidden>
@@ -473,19 +536,35 @@
   <div class="panel">
     <h2>2. 登录态（Cookie）</h2>
     <div class="row">
-      <select id="cookie-platform" style="max-width:140px">
+      <select id="cookie-platform" style="max-width:146px">
         <option value="douyin">抖音</option>
-        <option value="xiaohongshu">小红书</option>
+        <option value="xiaohongshu">小红书（国内）</option>
+        <option value="rednote">RedNote（海外）</option>
         <option value="weibo">微博</option>
+        <option value="x">X</option>
+        <option value="bilibili">B 站</option>
       </select>
-      <select id="cookie-browser" style="max-width:160px">
-        <option value="firefox">Firefox</option>
-        <option value="chrome">Chrome</option>
+      <select id="cookie-browser" style="max-width:190px">
+        <option value="firefox">Firefox 火狐（推荐）</option>
+        <option value="builtin">已同步 / 内置登录</option>
         <option value="edge">Edge</option>
+        <option value="chrome">Chrome</option>
       </select>
-      <button id="btn-import-cookie" class="ghost">导入浏览器 Cookie</button>
+      <button id="btn-import-cookie" class="ghost" type="button">导入 Cookie</button>
+      <button id="btn-builtin-login" class="ghost" type="button">应用内窗口登录</button>
+      <button id="btn-ext-guide" class="ghost" type="button">Edge/Chrome 插件</button>
+      <button id="btn-manual-cookie" class="ghost" type="button">手动导入</button>
     </div>
-    <div class="desc">请先在所选浏览器登录。盘点会优先读取浏览器的当前会话。 <a href="https://www.douyin.com/" target="_blank" rel="noopener">打开抖音</a> · <a href="https://www.xiaohongshu.com/" target="_blank" rel="noopener">打开小红书（国内）</a> · <a href="https://www.rednote.com/" target="_blank" rel="noopener">打开 RedNote（海外）</a> · <a href="https://weibo.com/" target="_blank" rel="noopener">打开微博</a></div>
+    <div id="cookie-status-bar" class="archive-preview-chips" style="margin-top:10px"></div>
+    <div class="cookie-links">
+      <span>快捷打开：</span>
+      <a href="https://www.douyin.com/" target="_blank" rel="noopener">抖音</a> ·
+      <a href="https://www.xiaohongshu.com/" target="_blank" rel="noopener">小红书</a> ·
+      <a href="https://www.rednote.com/" target="_blank" rel="noopener">RedNote</a> ·
+      <a href="https://weibo.com/" target="_blank" rel="noopener">微博</a> ·
+      <a href="https://x.com/" target="_blank" rel="noopener">X</a> ·
+      <a href="https://www.bilibili.com/" target="_blank" rel="noopener">B站</a>
+    </div>
   </div>
 
   <!-- 选择作品 -->
@@ -523,11 +602,13 @@
 
     <div class="toolbar" style="margin-bottom:14px">
       <button class="ghost" id="btn-favorite-current" hidden>加入常看作者</button>
+      <button type="button" class="ghost x-continue-btn" id="btn-x-continue-inspect" hidden>继续盘点</button>
       <button class="ghost" id="btn-select-all">全选</button>
       <button class="ghost" id="btn-select-none">全不选</button>
       <button class="ghost" id="btn-select-invert">反选</button>
       <span class="counter">已选 <b id="selected-count">0</b> / <span id="total-count">0</span></span>
       <button id="btn-download" class="primary" style="padding:9px 26px">下载选中作品</button>
+      <span class="download-limit-note"><strong>建议每3小时一次性下载不超120条作品</strong></span>
     </div>
 
     <div class="filter-row" id="filter-row">
@@ -551,7 +632,7 @@
       <button id="btn-open-archive-base" class="ghost" type="button">打开目录</button>
     </div>
     <div class="archive-preview" id="archive-preview">
-      <div id="archive-hint">下载时会在选定文件夹下自动创建平台子文件夹（微博 / 小红书 / 抖音），其下再按「作者（账号）」归档；重启后始终记忆下载历史与对应作者目录。</div>
+      <div id="archive-hint" hidden></div>
       <div class="archive-preview-chips" id="archive-preview-chips"></div>
     </div>
     <div id="folder-browser" class="folder-browser" style="display:none">
@@ -583,7 +664,10 @@
       <div class="stat"><span><b id="stat-processing">0</b>待处理</span></div>
     </div>
     <div class="step-row"><span id="progress-transfer" class="status"></span><b id="progress-percent">0%</b></div>
-    <button class="ghost" id="btn-resume" hidden>继续上次任务</button>
+    <div class="progress-control-row">
+      <button type="button" class="ghost btn-pause" id="btn-pause" hidden>⏸ 暂停下载</button>
+      <button type="button" class="primary" id="btn-resume" hidden>▶ 继续下载</button>
+    </div>
     <div class="step-row" style="display:none;margin-top:8px" id="progress-actions">
       <div style="font-size:12px;color:var(--muted);line-height:1.5" id="progress-saved-hint">
         保存目录 <span id="progress-saved-path">-</span>
@@ -706,20 +790,159 @@
     <button type="button" class="primary" id="btn-disclaimer-confirm" disabled>确认（5s）</button>
   </div>
 </dialog>
-<dialog class="media-dialog disclaimer-dialog" id="first-path-dialog" aria-labelledby="first-path-title">
+<dialog class="media-dialog disclaimer-dialog" id="help-dialog" aria-labelledby="help-dialog-title" style="max-width:740px">
   <div class="disclaimer-head">
-    <h2 id="first-path-title">首次启动：确认作品保存目录</h2>
+    <h2 id="help-dialog-title">使用教程与功能解析</h2>
   </div>
-  <div class="first-path-box">
-    <div>软件默认将作品保存到以下目录，并按「平台 / 作者（账号）」自动分类：</div>
-    <code id="first-path-default"></code>
-    <div style="margin-top:8px;font-size:12px;color:var(--muted)">您也可以随时在页面下方的「下载路径」中切换其他盘符（自动使用 &lt;盘符&gt;\WorksDownloader）或自定义文件夹。</div>
+  <div class="first-path-box" style="margin-bottom:12px">
+    <ol class="help-list">
+      <li class="help-item">
+        <div class="help-item-title">1. 支持平台与链接输入</div>
+        支持 <b>抖音、小红书（含海外版 RedNote）、微博、X（Twitter）、B站（哔哩哔哩）</b> 五个平台的作者主页与单个作品链接。将链接粘贴到顶部输入框后，点「盘点作品」或「免登录盘点」即可获取作品列表（盘点时间取决于网络、作者作品数量等多方面因素，请耐心等待）。
+      </li>
+      <li class="help-item">
+        <div class="help-item-title">2. 登录态获取方式与双域名独立管理</div>
+        <b>最推荐：</b>使用 <b>Firefox（火狐浏览器）</b> 直接读取当前会话，或点击 <b>「应用内窗口登录」</b> 在软件内置窗口扫码登录一次即可长期使用。<br>
+        <b>小红书国内与海外 RedNote 独立共存：</b>登录区已拆分为 <b>小红书（国内 · xiaohongshu.com）</b> 与 <b>RedNote（海外 · rednote.com）</b> 两个独立通道，可同时分别登录互不覆盖；盘点或下载链接时会自动按链接域名严格匹配对应 Cookie。<br>
+        <b>复用 Edge / Chrome 已登录账号（免重登、免验证码）：</b>点击 <b>「Edge/Chrome 插件」</b> 按内置分步教程安装一次同步助手插件即可一键同步；也可点 <b>「手动导入」</b> 粘贴 Cookie 或选择 <code>cookies.txt</code> 文件。
+      </li>
+      <li class="help-item">
+        <div class="help-item-title">3. 免登录盘点与画质说明</div>
+        抖音、小红书公开作品及 B站 均支持免登录盘点（B站 登录可解锁 1080P 高清，免登录为 720P）；微博与 X 主页需使用登录态。下载时默认执行原画质校验，若个别作品平台仅提供低一档画质，可在失败列表点「降一级画质下载」。
+      </li>
+      <li class="help-item">
+        <div class="help-item-title">4. 批量下载、速率建议与暂停续传</div>
+        勾选作品后点「下载选中作品」，<b>建议每3小时一次性下载不超120条作品</b>，避免触发平台风控。下载过程中可随时点击 <b>「暂停下载」</b>，待当前文件安全落盘后停止；即使关闭软件或重启电脑，再次打开时只要登录态正常，直接点 <b>「继续下载」</b> 即可从断点继续未完成任务。
+      </li>
+      <li class="help-item">
+        <div class="help-item-title">5. 常看作者管理与历史档案</div>
+        盘点作者主页后可点击「加入常看作者」。<b>点击常看卡片里的作者头像</b>，可查看该作者历次记录的<b>历史头像、历史昵称、账号与 ID</b>；点击图钉可无限置顶固定，长按卡片或拖左侧手柄可自定义排序，支持备注、单字符模糊搜索与一键检查更新。
+      </li>
+      <li class="help-item">
+        <div class="help-item-title">6. 作品检索、按日期跳转与精细预览</div>
+        作品列表支持按文案关键词实时搜索并高亮定位，支持按年 / 月 / 日日历跳转到指定发布日期；点击单张作品卡片的「查看媒体」，可在弹窗内预览视频 / 图集 / 实况动图并按张勾选下载。
+      </li>
+      <li class="help-item">
+        <div class="help-item-title">7. 下载路径与跨重启历史记忆</div>
+        首次使用时默认初始化为 <code>&lt;可用盘符&gt;\WorksDownloader</code>（不存在会自动创建），并自动按 <code>平台 / 作者（账号）</code> 分类归档；已配置过自有路径的用户保持原路径不变。更换目录或重启后，底部 SQLite 下载历史始终记住已下载作品与归属目录。
+      </li>
+      <li class="help-item">
+        <div class="help-item-title">8. 常见问题与失败重试</div>
+        若个别作品下载失败，可在进度区下方勾选失败项点击「重试选中失败作品」或「免登录重试」；若提示需要登录或风控，请重新同步/导入对应平台 Cookie 或稍候再点「继续下载」。X 平台受接口速率限制，每分钟可盘点 10 件并支持点击「继续盘点」顺延。
+      </li>
+    </ol>
   </div>
   <div class="first-path-actions">
-    <button type="button" class="ghost" id="btn-first-path-custom">自定义选择文件夹</button>
-    <button type="button" class="primary" id="btn-first-path-default">使用默认路径</button>
+    <button type="button" class="primary" id="btn-help-close">我知道了</button>
   </div>
 </dialog>
+<dialog class="media-dialog disclaimer-dialog" id="author-history-dialog" aria-labelledby="author-history-title" style="max-width:640px">
+  <div class="disclaimer-head">
+    <h2 id="author-history-title">作者历史档案</h2>
+  </div>
+  <div class="first-path-box" style="margin-bottom:12px">
+    <div id="author-hist-summary" style="font-size:12.5px;color:#475569;margin-bottom:10px"></div>
+    <div id="author-hist-list" class="author-hist-list"></div>
+  </div>
+  <div class="first-path-actions">
+    <button type="button" class="primary" id="btn-author-hist-close">关闭</button>
+  </div>
+</dialog>
+<dialog class="media-dialog disclaimer-dialog" id="builtin-login-dialog" aria-labelledby="builtin-login-title">
+  <div class="disclaimer-head">
+    <h2 id="builtin-login-title">应用内窗口登录（内置 Edge WebView2）</h2>
+  </div>
+  <div class="first-path-box">
+    <div id="builtin-login-desc">已在独立内置窗口打开登录页面，请在该窗口中完成扫码或账号登录。</div>
+    <div id="builtin-login-xhs-switch" style="margin-top:10px;display:none;gap:8px;flex-wrap:wrap">
+      <button type="button" class="ghost" id="btn-builtin-open-xhs">打开小红书（国内）</button>
+      <button type="button" class="ghost" id="btn-builtin-open-rednote">打开 RedNote（海外）</button>
+    </div>
+    <div style="margin-top:10px;font-size:12px;color:var(--muted)">登录成功并看到主页内容后，回到此处点击「同步已登录 Cookie」，软件会自动保存本机登录态并切换至「已同步 / 内置登录」。</div>
+  </div>
+  <div class="first-path-actions">
+    <button type="button" class="ghost" id="btn-builtin-cancel">关闭窗口</button>
+    <button type="button" class="ghost" id="btn-builtin-reopen">重新打开</button>
+    <button type="button" class="primary" id="btn-builtin-sync">同步已登录 Cookie</button>
+  </div>
+</dialog>
+<dialog class="media-dialog disclaimer-dialog" id="ext-sync-dialog" aria-labelledby="ext-sync-title" style="max-width:740px">
+  <div class="disclaimer-head">
+    <h2 id="ext-sync-title">Edge / Chrome 同步插件安装与使用教程</h2>
+  </div>
+  <div class="first-path-box">
+    <div id="ext-sync-reason" style="margin-bottom:8px;color:#334155">
+      因 Windows 新版 Edge / Chrome 启用了系统级 <code>v20</code> 加密，外部软件无法直接读取磁盘 Cookie。平时更推荐使用 <b>Firefox（火狐浏览器）</b> 或 <b>「应用内窗口登录」</b>；如需直接复用 Edge / Chrome 里已登录的账号（免重新登录、免验证码），按以下 3 步安装一次插件即可永久使用：
+    </div>
+    <div class="ext-guide-step">
+      <b>第 1 步（定位插件文件夹）：</b>点击下方红色按钮 <b>「打开插件文件夹」</b>，系统会打开目录并自动选中 <code>browser-extension</code> 文件夹（也可点「复制路径」直接粘贴）。
+    </div>
+    <div class="ext-guide-step">
+      <b>第 2 步（在浏览器中加载扩展）：</b>根据你使用的浏览器按对应步骤操作：
+    </div>
+    <div class="ext-guide-grid">
+      <div class="ext-guide-card">
+        <div class="ext-guide-card-title">Chrome 浏览器</div>
+        <ul>
+          <li>地址栏打开 <code>chrome://extensions</code></li>
+          <li>打开页面<b>右上角「开发者模式」</b>开关</li>
+          <li>点击左上角 <b>「加载未打包的扩展程序」</b></li>
+          <li>单击选中 <code>browser-extension</code> 文件夹，点击右下角 <b>「选择文件夹」</b></li>
+        </ul>
+      </div>
+      <div class="ext-guide-card">
+        <div class="ext-guide-card-title">Edge 浏览器</div>
+        <ul>
+          <li>地址栏打开 <code>edge://extensions</code></li>
+          <li>打开页面<b>右下角「开发人员模式」</b>开关</li>
+          <li>点击 <b>「加载解压缩的扩展」</b></li>
+          <li>单击选中 <code>browser-extension</code> 文件夹，点击右下角 <b>「选择文件夹」</b></li>
+        </ul>
+      </div>
+    </div>
+    <div class="ext-guide-step">
+      <b>第 3 步（开启扩展并一键同步）：</b>确认扩展列表里 <b>「WorksDownloader Cookie 同步助手」</b> 的开关已打开 → 先在该浏览器里打开并<b>登录好对应平台账号</b> → 点击浏览器右上角扩展图标 → 点击 <b>「一键同步全部已登录平台」</b> 即可。
+    </div>
+    <div class="ext-guide-tip">
+      <b>小白提醒：</b>选择目录时请直接选中 <code>browser-extension</code> 整个文件夹本身，<b>不要</b>双击进入里面选单个文件；同步前务必确认已在对应浏览器登录好账号，并且本桌面软件保持打开状态。
+    </div>
+    <div id="ext-sync-live" style="margin-top:10px;padding:8px 10px;border-radius:8px;background:#eef2ff;color:#3730a3;font-size:12px">
+      正在等待浏览器扩展同步…（本机端口：<span id="ext-sync-port">18765</span>）
+    </div>
+    <div id="ext-sync-folder-path" style="margin-top:6px;font-size:11.5px;color:var(--muted);word-break:break-all"></div>
+  </div>
+  <div class="first-path-actions">
+    <button type="button" class="ghost" id="btn-ext-copy-chrome">复制 chrome://extensions</button>
+    <button type="button" class="ghost" id="btn-ext-copy-edge">复制 edge://extensions</button>
+    <button type="button" class="ghost" id="btn-ext-copy-path">复制插件路径</button>
+    <button type="button" class="primary" id="btn-ext-open-folder">打开插件文件夹</button>
+    <button type="button" class="ghost" id="btn-ext-close">关闭</button>
+  </div>
+</dialog>
+<dialog class="media-dialog disclaimer-dialog" id="manual-cookie-dialog" aria-labelledby="manual-cookie-title">
+  <div class="disclaimer-head">
+    <h2 id="manual-cookie-title">手动粘贴 / 导入 Cookie</h2>
+  </div>
+  <div class="first-path-box">
+    <div id="manual-cookie-desc" style="margin-bottom:8px">支持直接粘贴浏览器开发者工具（F12 → 网络/Network → 请求头中的 <code>cookie</code> 值），或选择标准 Netscape 格式 <code>cookies.txt</code> 文件：</div>
+    <textarea id="manual-cookie-input" rows="5" placeholder="例如：a1=...; web_session=... 或完整 Netscape cookies.txt 内容" style="width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:Consolas,monospace;font-size:12px;resize:vertical"></textarea>
+    <input type="file" id="manual-cookie-file" accept=".txt,text/plain" hidden>
+    <div style="margin-top:8px;font-size:12px;color:var(--muted)">Cookie 仅保存在本机应用数据目录，不会上传至任何第三方服务器。</div>
+  </div>
+  <div class="first-path-actions">
+    <button type="button" class="ghost" id="btn-manual-cookie-file">选择 cookies.txt 文件</button>
+    <button type="button" class="ghost" id="btn-manual-cookie-cancel">取消</button>
+    <button type="button" class="primary" id="btn-manual-cookie-save">保存 Cookie</button>
+  </div>
+</dialog>
+<div class="x-network-float" id="x-network-float" role="alert" hidden>
+  <span class="x-network-float-ico" aria-hidden="true">⚠</span>
+  <div class="x-network-float-body">
+    <div class="x-network-float-title">请确认网络状况</div>
+    <div class="x-network-float-sub">X 盘点耗时已超过 10 秒，仍在继续尝试获取作品列表…</div>
+  </div>
+  <button type="button" class="x-network-float-close" id="btn-x-network-close" aria-label="关闭提醒">×</button>
+</div>
 <div class="toast" id="toast"></div>
 <button id="copy-selection" class="ghost copy-menu" type="button" hidden>复制所选文字</button>
 
@@ -732,12 +955,36 @@ const DOWNLOAD_TIMEOUT = '下载超时（60 秒无进展）。请检查网络或
 const DOWNLOAD_REQUEST = {timeout: DOWNLOAD_TIMEOUT_MS, timeoutMessage: DOWNLOAD_TIMEOUT};
 
 async function resumeLastTask() {
-  const response = await fetchWithRetry('/api/resume', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}, DOWNLOAD_REQUEST);
+  const browser = document.querySelector('#cookie-browser')?.value || '';
+  const response = await fetchWithRetry('/api/resume', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({browser})
+  }, DOWNLOAD_REQUEST);
   const r = response.data || {};
   if (!r.ok) return toast(r.error || '无法继续任务', 'error');
   state.job_id = r.state.job_id;
   document.querySelector('#panel-progress').style.display = '';
+  toast('已拉起未完成下载任务，正在继续下载…', 'success', 3000);
   pollProgress();
+}
+
+async function pauseCurrentTask() {
+  const btn = document.querySelector('#btn-pause');
+  if (btn) { btn.disabled = true; btn.textContent = '正在暂停…'; }
+  try {
+    const response = await fetchWithRetry('/api/pause', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
+    }, {tries: 2, timeout: 10000});
+    const r = response.data || {};
+    if (!r.ok) {
+      toast(r.error || '当前没有可暂停的任务', 'error');
+      return;
+    }
+    if (r.state) renderProgress(r.state);
+    toast('已发送暂停指令，等待当前文件安全落盘后停止', 'info', 3500);
+  } catch (e) {
+    toast('暂停请求出错：' + e.message, 'error');
+  }
 }
 
 // ----- 全局状态 -----
@@ -752,26 +999,30 @@ const state = {
   submitting: false,
   downloading: false,
   progressState: null,
+  xPagination: null,
+  xNextAllowedAt: 0,
 };
 let failureItems = [];
 let failureSelected = new Set();
 let failureJobId = null;
-let firstLaunchPathPending = false;
-let firstLaunchPathPrompted = false;
+let xNetworkTimer = null;
+let xCooldownTimer = null;
 
-const PLATFORM_LABEL = {douyin: '抖音', xiaohongshu: '小红书', weibo: '微博'};
+const PLATFORM_LABEL = {douyin: '抖音', bilibili: 'B站', xiaohongshu: '小红书', weibo: '微博', x: 'X'};
 function detectPlatform(url) {
   const value = String(url || '').toLowerCase();
   if (value.includes('xiaohongshu.com') || value.includes('rednote.com') || value.includes('xhslink.cn')) return 'xiaohongshu';
   if (value.includes('weibo.com') || value.includes('weibo.cn')) return 'weibo';
+  if (value.includes('x.com') || value.includes('twitter.com')) return 'x';
+  if (value.includes('bilibili.com') || value.includes('b23.tv')) return 'bilibili';
   return 'douyin';
 }
 function itemKind(it) {
-  const direct = String(it?.douyin_media?.kind || it?.weibo_media?.kind || it?.media_kind || '').toLowerCase();
+  const direct = String(it?.douyin_media?.kind || it?.weibo_media?.kind || it?.x_media?.kind || it?.media_kind || '').toLowerCase();
   if (direct === 'video' || direct === 'image_gallery' || direct === 'live_photo') return direct;
   const xhs = String(it?.xiaohongshu_media_type || it?.type || '').toLowerCase();
   if (xhs === 'video') return 'video';
-  if (state.platform === 'xiaohongshu' || state.platform === 'weibo') return 'image_gallery';
+  if (state.platform === 'xiaohongshu' || state.platform === 'weibo' || state.platform === 'x') return 'image_gallery';
   return 'other';
 }
 function platformContentPath() {
@@ -875,7 +1126,7 @@ function updateFailureRetryButton() {
   $('#btn-guest-failures').disabled = noEligibleSelection;
 }
 
-function canLowerQuality(platform) { return ['douyin', 'xiaohongshu', 'weibo'].includes(platform); }
+function canLowerQuality(platform) { return ['douyin', 'xiaohongshu', 'weibo', 'x', 'bilibili'].includes(platform); }
 
 function renderFailureList() {
   const panel = $('#failure-panel');
@@ -1012,7 +1263,6 @@ async function selfcheck() {
       badge.style.background = r.download_ready ? 'rgba(34,197,94,.85)' : 'rgba(245,158,11,.85)';
     } else {
       badge.textContent = '初始化失败';
-      badge.title = r.error || '';
       badge.style.background = 'rgba(239,68,68,.85)';
     }
     return r;
@@ -1032,6 +1282,111 @@ $('#url').addEventListener('keydown', event => {
 $('#btn-resume').addEventListener('click', () => {
   resumeLastTask().catch(error => toast(error.message, 'error'));
 });
+function startXNetworkReminder() {
+  clearXNetworkReminder();
+  xNetworkTimer = setTimeout(() => {
+    const box = $('#x-network-float');
+    if (box) box.hidden = false;
+  }, 10000);
+}
+function clearXNetworkReminder() {
+  clearTimeout(xNetworkTimer);
+  xNetworkTimer = null;
+  const box = $('#x-network-float');
+  if (box) box.hidden = true;
+}
+$('#btn-x-network-close')?.addEventListener('click', () => {
+  const box = $('#x-network-float');
+  if (box) box.hidden = true;
+});
+
+function setXPaginationState(pagination) {
+  clearInterval(xCooldownTimer);
+  xCooldownTimer = null;
+  state.xPagination = pagination || null;
+  if (pagination && pagination.cooldown_remaining > 0) {
+    state.xNextAllowedAt = Date.now() + Number(pagination.cooldown_remaining) * 1000;
+  } else {
+    state.xNextAllowedAt = 0;
+  }
+  updateXContinueButton();
+  if (state.xPagination && state.xPagination.has_more && state.xNextAllowedAt > Date.now()) {
+    xCooldownTimer = setInterval(() => {
+      updateXContinueButton();
+      if (Date.now() >= state.xNextAllowedAt) {
+        clearInterval(xCooldownTimer);
+        xCooldownTimer = null;
+      }
+    }, 500);
+  }
+}
+
+function updateXContinueButton() {
+  const btn = $('#btn-x-continue-inspect');
+  if (!btn) return;
+  const pag = state.xPagination;
+  const show = state.platform === 'x' && Boolean(pag);
+  btn.hidden = !show;
+  if (!show) return;
+  const busy = Boolean(state.inspecting || state.submitting || state.downloading);
+  if (!pag.has_more) {
+    btn.disabled = true;
+    btn.classList.remove('ready');
+    btn.textContent = '已盘点全部作品';
+    return;
+  }
+  const remain = Math.max(0, Math.ceil((state.xNextAllowedAt - Date.now()) / 1000));
+  if (state.inspecting) {
+    btn.disabled = true;
+    btn.classList.remove('ready');
+    btn.textContent = '继续盘点中…';
+  } else if (remain > 0) {
+    btn.disabled = true;
+    btn.classList.remove('ready');
+    btn.textContent = `继续盘点（${remain}s）`;
+  } else {
+    btn.disabled = busy;
+    btn.classList.toggle('ready', !busy);
+    btn.textContent = `继续盘点（+${pag.batch_limit || 10}件）`;
+  }
+}
+
+async function continueXInspect() {
+  if (state.inspecting || state.downloading || state.submitting || !state.job_id) return;
+  const btn = $('#btn-x-continue-inspect');
+  if (!btn || btn.disabled) return;
+  const browser = $('#cookie-browser').value;
+  state.inspecting = true;
+  syncDownloadButtons();
+  updateXContinueButton();
+  startXNetworkReminder();
+  try {
+    const response = await fetchWithRetry('/api/inspect-continue', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({job_id: state.job_id, browser})
+    }, {timeout: CHECK_TIMEOUT_MS, timeoutMessage: INVENTORY_TIMEOUT});
+    const r = response.data;
+    if (!response.ok || !r || !r.ok) {
+      const detail = (r && (r.error || r.message)) || (response.raw || '').slice(0, 180) || `HTTP ${response.status || 0}`;
+      throw new Error(r?.code === 'inventory_timeout' ? INVENTORY_TIMEOUT : '继续盘点失败：' + detail);
+    }
+    state.items = r.items || state.items;
+    setXPaginationState(r.x_pagination || null);
+    renderGrid();
+    updateCounters();
+    startCoverPolling();
+    const added = Number(r.added || 0);
+    toast(added > 0 ? `已继续盘点 +${added} 件作品，当前共 ${state.items.length} 件` : '已盘点到该作者的全部可获取作品', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally {
+    clearXNetworkReminder();
+    state.inspecting = false;
+    syncDownloadButtons();
+    updateXContinueButton();
+  }
+}
+$('#btn-x-continue-inspect')?.addEventListener('click', () => void continueXInspect());
 
 async function inspect(guestOnly = false) {
   if (state.downloading || state.submitting || $('#btn-inspect').disabled) return;
@@ -1048,6 +1403,7 @@ async function inspect(guestOnly = false) {
   btn.textContent = '盘点中…';
   const browser = $('#cookie-browser').value;
   currentFavorite = null;
+  setXPaginationState(null);
   renderFavoriteButtons();
   $('#panel-select').style.display = 'none';
   if ($('#work-search')) $('#work-search').value = '';
@@ -1064,6 +1420,8 @@ async function inspect(guestOnly = false) {
   failureSelected = new Set();
   failureJobId = null;
   renderFailureList();
+  const isXRequest = detectPlatform(url) === 'x';
+  if (isXRequest) startXNetworkReminder();
   try {
     const response = await fetchWithRetry('/api/inspect', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1077,6 +1435,7 @@ async function inspect(guestOnly = false) {
     if (!r.ok) { toast('盘点失败：' + (r.error || '未知错误'), 'error'); return; }
     state.job_id = r.job_id;
     state.platform = r.platform || detectPlatform(url);
+    setXPaginationState(r.x_pagination || null);
     showAuthorHistory(r);
     if (r.author_folder && !r.creator.single_work) {
       currentFavorite = {key: `${r.platform}:${r.creator.id}`, job_id: r.job_id, browser};
@@ -1093,9 +1452,19 @@ async function inspect(guestOnly = false) {
     renderGrid();
     updateCounters();
     $('#panel-select').style.display = '';
-    if (r.creator.access === 'public' && !r.creator.single_work) {
+    if (state.platform === 'bilibili') {
+      if (r.creator.access === 'public') {
+        status.textContent = `已免登录盘点到 ${state.items.length} 个 B站公开视频（未登录默认最高 480P，在所选浏览器登录 B站后可解锁 1080P）。`;
+      } else {
+        status.textContent = `已使用 B站登录态盘点到 ${state.items.length} 个视频（已解锁 1080P 及账号对应画质）。`;
+      }
+      status.hidden = false;
+    } else if (r.creator.access === 'public' && !r.creator.single_work) {
       status.textContent = '免登录盘点到 ' + state.items.length + ' 个公开作品。' +
         (r.creator.inventory_complete ? '' : '平台未提供完整列表，可用登录态继续盘点。');
+      status.hidden = false;
+    } else if (state.platform === 'x' && r.x_pagination?.has_more) {
+      status.textContent = `已盘点最新 ${state.items.length} 件 X 原创图片/视频作品（每分钟限 10 件），60 秒后可点击「继续盘点」加载更多。`;
       status.hidden = false;
     }
     toast(`已盘点到 ${state.items.length} 个作品，正在后台缓存预览图…`, 'success');
@@ -1106,9 +1475,11 @@ async function inspect(guestOnly = false) {
     status.hidden = false;
     toast(e.message, 'error');
   } finally {
+    if (isXRequest) clearXNetworkReminder();
     state.inspecting = false;
     btn.textContent = label;
     syncDownloadButtons();
+    updateXContinueButton();
   }
 }
 
@@ -1198,8 +1569,8 @@ function renderFavoriteAuthors() {
     const avatarUrl = authorAvatarProxyUrl(author.platform, author.key, author.avatar);
     const avatar = avatarUrl ? `<img loading="lazy" src="${escape(avatarUrl)}" alt="">` : '';
     const platformName = PLATFORM_LABEL[author.platform] || author.platform || '平台';
-    const platformClass = ['douyin', 'xiaohongshu', 'weibo'].includes(author.platform) ? author.platform : '';
-    const accountLabel = author.platform === 'douyin' ? '抖音号' : author.platform === 'weibo' ? '微博号' : '小红书号';
+    const platformClass = ['douyin', 'xiaohongshu', 'weibo', 'x', 'bilibili'].includes(author.platform) ? author.platform : '';
+    const accountLabel = author.platform === 'douyin' ? '抖音号' : author.platform === 'weibo' ? '微博号' : author.platform === 'x' ? 'X 账号' : author.platform === 'bilibili' ? 'B站 UID' : '小红书号';
     const accountValue = String(author.account || '').trim();
     const idValue = String(author.id || '').trim();
     const accountHtml = `<span class="favorite-account">${accountLabel} ${escape(accountValue || '平台未提供')}</span>`;
@@ -1214,7 +1585,7 @@ function renderFavoriteAuthors() {
     return `<article class="${cardClasses}" data-index="${index}" data-key="${escape(author.key)}" data-pinned="${pinned ? '1' : '0'}">
       <div class="favorite-row">
         <span class="favorite-drag-handle" title="拖动调整排序（也可长按卡片拖动）" aria-hidden="true">${DRAG_GRIP_SVG}</span>
-        <div class="favorite-avatar"><span aria-hidden="true">${escape([...(author.name || '作')][0])}</span>${avatar}</div>
+        <button type="button" class="favorite-avatar favorite-avatar-btn" data-action="history" title="点击查看作者历史头像 / 昵称 / 账号 / ID" aria-label="查看 ${name} 历史档案"><span aria-hidden="true">${escape([...(author.name || '作')][0])}</span>${avatar}</button>
         <div class="favorite-main">
           <div class="favorite-title-row">
             <span class="favorite-platform ${platformClass}">${platformName}</span>
@@ -1269,7 +1640,9 @@ async function updateFavorites(action, data = {}) {
     const next = response.data;
     const changed = JSON.stringify(next.authors) !== JSON.stringify(favoriteAuthors);
     favoriteAuthors = next.authors;
-    if (next.checking && !favoriteDeadline) favoriteDeadline = performance.now() + CHECK_TIMEOUT_MS;
+    if (next.checking) {
+      if (!favoriteDeadline || changed) favoriteDeadline = performance.now() + CHECK_TIMEOUT_MS;
+    }
     favoriteChecking = next.checking && performance.now() < favoriteDeadline;
     if (!favoriteChecking) {
       favoriteDeadline = 0;
@@ -1327,6 +1700,12 @@ $('#favorite-authors').addEventListener('click', event => {
   if (favoriteDragging) return;
   const button = event.target.closest('[data-action]');
   if (!button) return;
+  if (button.dataset.action === 'history') {
+    const card = button.closest('[data-index]');
+    const author = favoriteAuthors[Number(card?.dataset.index)];
+    if (author) void openAuthorHistoryDialog(author);
+    return;
+  }
   const card = button.closest('[data-index]');
   const author = favoriteAuthors[Number(card?.dataset.index)];
   if (!author) return;
@@ -1549,7 +1928,12 @@ function downloadedBadgeHtml(item) {
     : (item.image_quality === 'api_fallback' ? '已下载 · 备用图' : '已下载');
   if (!label) return '';
   const matching = label === '原画质';
-  const title = matching ? ' title="已核对平台来源和本地媒体"' : '';
+  let title = matching ? ' title="已核对平台来源和本地媒体（原画质源文件）"' : '';
+  if (!matching && quality.includes('原尺寸衍生图')) {
+    title = ' title="分辨率与标注一致，但经平台云端转码输出（非未转码源文件）"';
+  } else if (!matching && item._downloaded) {
+    title = ' title="已下载保存至本地（未认定为未转码原画质源文件）"';
+  }
   return `<div class="downloaded${matching ? ' original-quality' : ''}"${title}>${label}</div>`;
 }
 
@@ -1862,7 +2246,7 @@ function scrollToFavoriteAuthor(key) {
     }
     dropdown.innerHTML = lastMatches.map(({author, index, matchedLabel}) => {
       const plat = PLATFORM_LABEL[author.platform] || author.platform;
-      const platClass = ['douyin', 'xiaohongshu', 'weibo'].includes(author.platform) ? author.platform : '';
+      const platClass = ['douyin', 'xiaohongshu', 'weibo', 'x', 'bilibili'].includes(author.platform) ? author.platform : '';
       const meta = [
         author.account ? `账号 ${author.account}` : '',
         author.id ? `ID ${author.id}` : '',
@@ -2250,6 +2634,7 @@ function syncDownloadButtons() {
     : (busy ? (state.progressState?.status === 'stalled' ? '下载超时' : '下载中…') : '下载选中作品');
   $('#btn-inspect').disabled = busy || Boolean(state.inspecting);
   $('#btn-guest-inspect').disabled = $('#btn-inspect').disabled;
+  updateXContinueButton();
   renderFavoriteButtons();
   $('#btn-set-archive-root').disabled = busy;
   const retryAll = $('#btn-history-retry-all');
@@ -2304,8 +2689,16 @@ function renderProgress(s) {
   $('#stat-failed').textContent = failed;
   $('#stat-processing').textContent = s.processing || 0;
   $('#progress-detail').style.display = '';
-  $('#btn-resume').hidden = !s.job_id || !['interrupted', 'waiting_for_reauthentication', 'stalled'].includes(s.status);
+  const canResume = Boolean(s.job_id) && ['paused', 'interrupted', 'waiting_for_reauthentication', 'stalled'].includes(s.status);
+  const pauseBtn = $('#btn-pause');
+  if (pauseBtn) {
+    pauseBtn.hidden = !s.running;
+    pauseBtn.disabled = !s.running || s.status === 'pausing';
+    pauseBtn.textContent = s.status === 'pausing' ? '正在安全暂停…' : '⏸ 暂停下载';
+  }
+  $('#btn-resume').hidden = !canResume;
   $('#btn-resume').disabled = Boolean(s.running);
+  $('#btn-resume').textContent = s.status === 'paused' ? '▶ 继续未完成下载' : '▶ 继续上次任务';
   const transferred = ((s.transferred_bytes || 0) / 1048576).toFixed(1);
   const rate = s.bytes_per_second >= 1048576
     ? (s.bytes_per_second / 1048576).toFixed(1) + ' MB/s'
@@ -2401,7 +2794,228 @@ $('#btn-open-folder').addEventListener('click', async () => {
   } catch (e) { toast('出错：' + e.message, 'error'); }
 });
 
-// ----- 导入 Cookie -----
+// ----- 帮助弹窗 / 作者历史档案 / 暂停下载 / 5平台登录态 -----
+$('#btn-help')?.addEventListener('click', () => {
+  const dialog = $('#help-dialog');
+  if (dialog && !dialog.open) dialog.showModal();
+});
+$('#btn-help-close')?.addEventListener('click', () => {
+  const dialog = $('#help-dialog');
+  if (dialog?.open) dialog.close();
+});
+$('#btn-author-hist-close')?.addEventListener('click', () => {
+  const dialog = $('#author-history-dialog');
+  if (dialog?.open) dialog.close();
+});
+$('#btn-pause')?.addEventListener('click', () => {
+  void pauseCurrentTask();
+});
+
+async function openAuthorHistoryDialog(author) {
+  const dialog = $('#author-history-dialog');
+  const titleEl = $('#author-history-title');
+  const summaryEl = $('#author-hist-summary');
+  const listEl = $('#author-hist-list');
+  if (!dialog || !listEl) return;
+  const platName = PLATFORM_LABEL[author.platform] || author.platform || '平台';
+  if (titleEl) titleEl.textContent = `作者历史档案 · ${author.name || author.id || ''}`;
+  if (summaryEl) summaryEl.textContent = '正在加载作者历史头像、昵称、账号与 ID 记录…';
+  listEl.innerHTML = '';
+  if (!dialog.open) dialog.showModal();
+  try {
+    const r = await fetch('/api/favorite-author-history?key=' + encodeURIComponent(author.key)).then(x => x.json());
+    if (!r || !r.ok) {
+      if (summaryEl) summaryEl.textContent = (r && r.error) || '暂时无法读取该作者的历史档案。';
+      return;
+    }
+    const items = Array.isArray(r.history) ? r.history : [];
+    const accountLabel = r.platform === 'douyin' ? '抖音号' : r.platform === 'weibo' ? '微博号' : r.platform === 'x' ? 'X 账号' : r.platform === 'bilibili' ? 'B站 UID' : '小红书号';
+    if (summaryEl) {
+      summaryEl.innerHTML = `平台：<b>${escape(platName)}</b> ｜ 共记录 <b>${items.length}</b> 条历史快照${r.note ? ' ｜ 备注：<b>' + escape(r.note) + '</b>' : ''}（每次盘点或检查更新发现昵称 / 账号 / 头像变化时自动留档）`;
+    }
+    listEl.innerHTML = items.map((snap, idx) => {
+      const avUrl = snap.avatar
+        ? `/api/author-avatar?key=${encodeURIComponent(r.key)}&platform=${encodeURIComponent(r.platform)}&url=${encodeURIComponent(snap.avatar)}&snapshot=1`
+        : '';
+      const initial = escape([...(snap.name || '作')][0]);
+      const imgHtml = avUrl ? `<img src="${escape(avUrl)}" alt="" onerror="this.remove()">` : '';
+      const firstAt = snap.first_seen_at ? formatFavoriteTime(snap.first_seen_at) : '未知';
+      const lastAt = snap.last_seen_at ? formatFavoriteTime(snap.last_seen_at) : firstAt;
+      const timeText = firstAt === lastAt ? `记录时间：${firstAt}` : `首次记录：${firstAt} ｜ 最近确认：${lastAt}`;
+      return `<div class="author-hist-item${idx === 0 ? ' is-current' : ''}">
+        <div class="author-hist-avatar"><span>${initial}</span>${imgHtml}</div>
+        <div class="author-hist-body">
+          <div class="author-hist-name">
+            <span>${escape(snap.name || '未命名作者')}</span>
+            ${idx === 0 ? '<span class="author-hist-tag">当前最新</span>' : `<span class="author-hist-tag" style="background:#f1f5f9;color:#475569;border-color:#cbd5e1">历史 #${items.length - idx}</span>`}
+          </div>
+          <div class="author-hist-meta">
+            <span>${accountLabel}：<b>${escape(snap.account || '平台未提供')}</b></span>
+            <span>ID：<code>${escape(snap.id || '-')}</code></span>
+          </div>
+          <div class="author-hist-time">${escape(timeText)}</div>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    if (summaryEl) summaryEl.textContent = '加载失败：' + e.message;
+  }
+}
+
+async function checkInitialProgress() {
+  try {
+    const r = await fetch('/api/progress').then(x => x.json());
+    const s = r && r.ok ? r.state : null;
+    if (!s || !s.job_id) return;
+    if (s.running || ['paused', 'interrupted', 'stalled', 'waiting_for_reauthentication'].includes(s.status)) {
+      $('#panel-progress').style.display = '';
+      renderProgress(s);
+      if (s.running) pollProgress();
+    }
+  } catch {}
+}
+
+const COOKIE_PLATFORM_LABELS = {
+  douyin: '抖音',
+  xiaohongshu: '小红书（国内）',
+  rednote: 'RedNote（海外）',
+  weibo: '微博',
+  x: 'X',
+  bilibili: 'B站',
+};
+const COOKIE_SOURCE_LABELS = {edge: 'Edge', chrome: 'Chrome', firefox: 'Firefox', builtin: '内置登录', manual: '手动导入', extension: '扩展同步', saved: '已保存'};
+let activeBuiltinLoginPlatform = 'douyin';
+let activeBuiltinLoginSite = '';
+let extSyncTimer = null;
+let extFolderPathCache = '';
+let lastCookieUpdatedMap = {};
+
+async function loadCookieStatus(notifyOnChange = false) {
+  try {
+    const r = await fetch('/api/cookie-status').then(x => x.json());
+    if (!r || !r.ok || !r.platforms) return r;
+    const portEl = $('#ext-sync-port');
+    if (portEl && r.port) portEl.textContent = String(r.port);
+    const xhsDomains = (r.platforms.xiaohongshu && r.platforms.xiaohongshu.domains) || {};
+    const statusSlots = [
+      ['douyin', r.platforms.douyin || {}],
+      ['xiaohongshu', xhsDomains.xhs || r.platforms.xiaohongshu || {}],
+      ['rednote', xhsDomains.rednote || {}],
+      ['weibo', r.platforms.weibo || {}],
+      ['x', r.platforms.x || {}],
+      ['bilibili', r.platforms.bilibili || {}],
+    ];
+    const slotInfoMap = Object.fromEntries(statusSlots);
+    const bar = $('#cookie-status-bar');
+    if (bar) {
+      bar.innerHTML = statusSlots.map(([p, info]) => {
+        const label = COOKIE_PLATFORM_LABELS[p] || p;
+        if (info.imported) {
+          const src = COOKIE_SOURCE_LABELS[info.source] || info.source || '已保存';
+          if ((p === 'xiaohongshu' || p === 'rednote') && info.has_session === false) {
+            return `<span class="archive-preview-chip" style="border-color:#fcd34d;background:#fffbeb;color:#92400e"><b>${label}</b> 仅访客 Cookie（缺登录态，${info.cookie_count || 0} 条）</span>`;
+          }
+          return `<span class="archive-preview-chip" style="border-color:#86efac;background:#f0fdf4;color:#166534"><b>${label}</b> 已同步（${escape(src)}，${info.cookie_count || 0} 条）</span>`;
+        }
+        return `<span class="archive-preview-chip"><b>${label}</b> 未导入</span>`;
+      }).join('');
+    }
+    const newlySynced = [];
+    for (const [p, info] of statusSlots) {
+      const ts = (info && info.updated_at) || '';
+      if (notifyOnChange && ts && lastCookieUpdatedMap[p] && ts !== lastCookieUpdatedMap[p]) {
+        newlySynced.push(p);
+      } else if (notifyOnChange && ts && !lastCookieUpdatedMap[p]) {
+        newlySynced.push(p);
+      }
+      if (ts) lastCookieUpdatedMap[p] = ts;
+    }
+    if (newlySynced.length > 0) {
+      const liveEl = $('#ext-sync-live');
+      const names = newlySynced.map(p => {
+        const info = slotInfoMap[p] || {};
+        return `${COOKIE_PLATFORM_LABELS[p] || p}（${info.cookie_count || 0} 条）`;
+      }).join('、');
+      if (liveEl) {
+        liveEl.style.background = '#dcfce7';
+        liveEl.style.color = '#166534';
+        liveEl.textContent = `同步成功！已收到：${names}。现在可以直接点击「盘点作品」！`;
+      }
+      toast(`已收到浏览器扩展同步的登录态：${names}`, 'success', 4500);
+    }
+    return r;
+  } catch {
+    return null;
+  }
+}
+
+function stopExtSyncPolling() {
+  if (extSyncTimer) { clearInterval(extSyncTimer); extSyncTimer = null; }
+}
+
+async function ensureExtFolderPath(openExplorer = false) {
+  const r = await fetch('/api/extension/open-folder', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({open: openExplorer})
+  }).then(x => x.json());
+  if (r.ok && r.path) {
+    extFolderPathCache = r.path;
+    const pathEl = $('#ext-sync-folder-path');
+    if (pathEl) pathEl.textContent = '插件文件夹路径：' + r.path;
+  }
+  return r;
+}
+
+function openExtSyncDialog(customHint = '') {
+  const dialog = $('#ext-sync-dialog');
+  const liveEl = $('#ext-sync-live');
+  if (liveEl) {
+    liveEl.style.background = '#eef2ff';
+    liveEl.style.color = '#3730a3';
+    liveEl.innerHTML = '正在等待浏览器扩展同步…（本机端口：<span id="ext-sync-port">' + escape(window.location.port || '18765') + '</span>）';
+  }
+  if (customHint && $('#ext-sync-reason')) $('#ext-sync-reason').textContent = customHint;
+  void loadCookieStatus(false);
+  void ensureExtFolderPath(false).catch(() => {});
+  if (dialog && !dialog.open) dialog.showModal();
+  stopExtSyncPolling();
+  extSyncTimer = setInterval(() => {
+    if (!dialog || !dialog.open) { stopExtSyncPolling(); return; }
+    void loadCookieStatus(true);
+  }, 2000);
+}
+
+$('#btn-ext-guide')?.addEventListener('click', () => openExtSyncDialog());
+$('#btn-ext-close')?.addEventListener('click', () => {
+  stopExtSyncPolling();
+  const dialog = $('#ext-sync-dialog');
+  if (dialog?.open) dialog.close();
+});
+$('#ext-sync-dialog')?.addEventListener('close', () => stopExtSyncPolling());
+$('#btn-ext-open-folder')?.addEventListener('click', async () => {
+  try {
+    const r = await ensureExtFolderPath(true);
+    if (r.ok) toast('已定位到 browser-extension 文件夹：' + r.path, 'success', 4000);
+    else toast('打开插件文件夹失败：' + (r.error || '未知错误'), 'error');
+  } catch (e) { toast('出错：' + e.message, 'error'); }
+});
+$('#btn-ext-copy-path')?.addEventListener('click', async () => {
+  try {
+    const path = extFolderPathCache || (await ensureExtFolderPath(false)).path || '';
+    if (!path) { toast('未能获取插件路径', 'error'); return; }
+    await navigator.clipboard.writeText(path);
+    toast('已复制插件文件夹路径，可直接粘贴到浏览器选择文件夹窗口的地址栏', 'success', 4000);
+  } catch (e) { toast('复制失败：' + e.message, 'error'); }
+});
+$('#btn-ext-copy-edge')?.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText('edge://extensions'); toast('已复制 edge://extensions，请粘贴到 Edge 地址栏打开', 'success', 3500); }
+  catch { toast('请手动在 Edge 地址栏输入 edge://extensions', 'info'); }
+});
+$('#btn-ext-copy-chrome')?.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText('chrome://extensions'); toast('已复制 chrome://extensions，请粘贴到 Chrome 地址栏打开', 'success', 3500); }
+  catch { toast('请手动在 Chrome 地址栏输入 chrome://extensions', 'info'); }
+});
+
 $('#btn-import-cookie').addEventListener('click', async () => {
   const platform = $('#cookie-platform').value;
   const browser = $('#cookie-browser').value;
@@ -2412,14 +3026,157 @@ $('#btn-import-cookie').addEventListener('click', async () => {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({platform, browser})
     }).then(x => x.json());
-    if (r.ok) toast('Cookie 导入成功：' + (r.message || `${platform} / ${browser}`), 'success');
-    else toast('导入失败：' + (r.error || '未知错误'), 'error');
+    if (r.ok) {
+      const cnt = r.cookie_count ? `（共 ${r.cookie_count} 条）` : '';
+      toast(`Cookie 导入成功：${COOKIE_PLATFORM_LABELS[platform] || platform} / ${browser}${cnt}`, 'success', 4000);
+      void loadCookieStatus(false);
+    } else if ((browser === 'edge' || browser === 'chrome') && /v20|锁定|加密|插件|应用内窗口登录/i.test(r.error || '')) {
+      const label = browser === 'edge' ? 'Edge' : 'Chrome';
+      openExtSyncDialog(`新版 ${label}（v127+）在 Windows 上启用了系统级 v20 加密，外部软件无法直接读取磁盘 Cookie。平时推荐使用 Firefox（火狐浏览器）或「应用内窗口登录」；如需直接复用当前 ${label} 已登录账号（免重登、免验证码），按下方 3 步安装一次插件即可：`);
+    } else {
+      toast('导入失败：' + (r.error || '未知错误'), 'error', 6500);
+    }
   } catch (e) {
     toast('导入出错：' + e.message, 'error');
   } finally {
-    btn.disabled = false; btn.textContent = '导入浏览器 Cookie';
+    btn.disabled = false; btn.textContent = '导入 Cookie';
   }
 });
+
+async function openBuiltinLogin(platform, site = '') {
+  const effectiveSite = site || (platform === 'rednote' ? 'rednote' : '');
+  activeBuiltinLoginPlatform = platform;
+  activeBuiltinLoginSite = effectiveSite;
+  const btn = $('#btn-builtin-login');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/builtin-login/open', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({platform, site: effectiveSite})
+    }).then(x => x.json());
+    if (!r.ok) { toast(r.error || '无法打开内置登录窗口', 'error', 5500); return; }
+    const label = (effectiveSite === 'rednote' || platform === 'rednote')
+      ? 'RedNote（海外）'
+      : (COOKIE_PLATFORM_LABELS[platform] || platform);
+    $('#builtin-login-desc').textContent = `已打开「${label}」应用内登录窗口（${r.url || ''}），请在弹出的窗口中完成登录。`;
+    const xhsSwitch = $('#builtin-login-xhs-switch');
+    if (xhsSwitch) xhsSwitch.style.display = (platform === 'xiaohongshu' || platform === 'rednote') ? 'flex' : 'none';
+    const dialog = $('#builtin-login-dialog');
+    if (dialog && !dialog.open) dialog.showModal();
+  } catch (e) {
+    toast('打开登录窗口出错：' + e.message, 'error');
+  } finally { btn.disabled = false; }
+}
+$('#btn-builtin-login')?.addEventListener('click', () => {
+  const platform = $('#cookie-platform').value;
+  void openBuiltinLogin(platform, platform === 'rednote' ? 'rednote' : '');
+});
+$('#btn-builtin-open-xhs')?.addEventListener('click', () => void openBuiltinLogin('xiaohongshu', ''));
+$('#btn-builtin-open-rednote')?.addEventListener('click', () => void openBuiltinLogin('rednote', 'rednote'));
+$('#btn-builtin-reopen')?.addEventListener('click', () => void openBuiltinLogin(activeBuiltinLoginPlatform, activeBuiltinLoginSite));
+$('#btn-builtin-cancel')?.addEventListener('click', async () => {
+  const dialog = $('#builtin-login-dialog');
+  if (dialog?.open) dialog.close();
+  try {
+    await fetch('/api/builtin-login/close', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({platform: activeBuiltinLoginPlatform, site: activeBuiltinLoginSite})
+    });
+  } catch {}
+});
+$('#btn-builtin-sync')?.addEventListener('click', async () => {
+  const btn = $('#btn-builtin-sync');
+  btn.disabled = true; btn.textContent = '同步中…';
+  try {
+    const r = await fetch('/api/builtin-login/sync', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({platform: activeBuiltinLoginPlatform, site: activeBuiltinLoginSite, close: true})
+    }).then(x => x.json());
+    if (r.ok) {
+      $('#cookie-browser').value = 'builtin';
+      const dialog = $('#builtin-login-dialog');
+      if (dialog?.open) dialog.close();
+      const slotKey = (activeBuiltinLoginSite === 'rednote' || activeBuiltinLoginPlatform === 'rednote')
+        ? 'rednote'
+        : activeBuiltinLoginPlatform;
+      const label = COOKIE_PLATFORM_LABELS[slotKey] || slotKey;
+      toast(`登录态同步成功：${label}（共 ${r.cookie_count || 0} 条，已切换至「已同步 / 内置登录」）`, 'success', 4500);
+      void loadCookieStatus(false);
+    } else {
+      toast('同步失败：' + (r.error || '请确认已在弹出窗口完成登录'), 'error', 5500);
+    }
+  } catch (e) {
+    toast('同步出错：' + e.message, 'error');
+  } finally { btn.disabled = false; btn.textContent = '同步已登录 Cookie'; }
+});
+
+$('#btn-manual-cookie')?.addEventListener('click', () => {
+  const platform = $('#cookie-platform').value;
+  const label = COOKIE_PLATFORM_LABELS[platform] || platform;
+  $('#manual-cookie-title').textContent = `手动粘贴 / 导入 ${label} Cookie`;
+  const descEl = $('#manual-cookie-desc');
+  const inputEl = $('#manual-cookie-input');
+  if (descEl) {
+    if (platform === 'rednote') {
+      descEl.innerHTML = '在海外版 <code>rednote.com</code> 登录后粘贴浏览器开发者工具请求头中的 <code>cookie</code> 值，或选择 <code>cookies.txt</code> 文件（与国内小红书互相独立）：';
+    } else if (platform === 'xiaohongshu') {
+      descEl.innerHTML = '在国内版 <code>xiaohongshu.com</code> 登录后粘贴浏览器开发者工具请求头中的 <code>cookie</code> 值，或选择 <code>cookies.txt</code> 文件（与海外 RedNote 互相独立）：';
+    } else {
+      descEl.innerHTML = '支持直接粘贴浏览器开发者工具（F12 → 网络/Network → 请求头中的 <code>cookie</code> 值），或选择标准 Netscape 格式 <code>cookies.txt</code> 文件：';
+    }
+  }
+  if (inputEl) {
+    inputEl.value = '';
+    inputEl.placeholder = platform === 'rednote'
+      ? '例如：在 rednote.com 登录后提取 a1=...; web_session=... 或完整 Netscape cookies.txt'
+      : (platform === 'xiaohongshu'
+        ? '例如：在 xiaohongshu.com 登录后提取 a1=...; web_session=... 或完整 Netscape cookies.txt'
+        : '例如：a1=...; web_session=... 或完整 Netscape cookies.txt 内容');
+  }
+  const dialog = $('#manual-cookie-dialog');
+  if (dialog && !dialog.open) dialog.showModal();
+  setTimeout(() => $('#manual-cookie-input')?.focus(), 50);
+});
+$('#btn-manual-cookie-file')?.addEventListener('click', () => $('#manual-cookie-file')?.click());
+$('#manual-cookie-file')?.addEventListener('change', async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  try {
+    $('#manual-cookie-input').value = await file.text();
+    toast(`已读取文件：${file.name}，点击「保存 Cookie」即可导入`, 'success', 3000);
+  } catch (e) { toast('读取文件失败：' + e.message, 'error'); }
+  finally { ev.target.value = ''; }
+});
+$('#btn-manual-cookie-cancel')?.addEventListener('click', () => {
+  const dialog = $('#manual-cookie-dialog');
+  if (dialog?.open) dialog.close();
+});
+$('#btn-manual-cookie-save')?.addEventListener('click', async () => {
+  const platform = $('#cookie-platform').value;
+  const cookieText = $('#manual-cookie-input').value.trim();
+  if (!cookieText) { toast('请先粘贴 Cookie 内容或选择 cookies.txt', 'error'); return; }
+  const btn = $('#btn-manual-cookie-save');
+  btn.disabled = true; btn.textContent = '保存中…';
+  try {
+    const r = await fetch('/api/import_manual_cookie', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({platform, cookie_text: cookieText})
+    }).then(x => x.json());
+    if (r.ok) {
+      $('#cookie-browser').value = 'builtin';
+      const dialog = $('#manual-cookie-dialog');
+      if (dialog?.open) dialog.close();
+      const label = COOKIE_PLATFORM_LABELS[platform] || platform;
+      toast(`Cookie 保存成功：${label}（共 ${r.cookie_count || 0} 条，已切换至「已同步 / 内置登录」）`, 'success', 4500);
+      void loadCookieStatus(false);
+    } else {
+      toast('保存失败：' + (r.error || '格式无效'), 'error', 5500);
+    }
+  } catch (e) { toast('保存出错：' + e.message, 'error'); }
+  finally { btn.disabled = false; btn.textContent = '保存 Cookie'; }
+});
+
+window.addEventListener('focus', () => void loadCookieStatus(true));
 
 function escape(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -2429,6 +3186,8 @@ function escape(s) {
 // 初始化
 selfcheck();
 loadArchiveRoot();
+loadCookieStatus(false);
+checkInitialProgress();
 
 // ----- 下载路径选择器 -----
 let availableDrives = [];
@@ -2453,6 +3212,8 @@ function renderArchivePreview(basePath, platformPaths) {
     ['抖音', platformPaths?.douyin || `${clean}${sep}抖音`],
     ['小红书', platformPaths?.xiaohongshu || `${clean}${sep}小红书`],
     ['微博', platformPaths?.weibo || `${clean}${sep}微博`],
+    ['X', platformPaths?.x || `${clean}${sep}X`],
+    ['B站', platformPaths?.bilibili || `${clean}${sep}B站`],
   ];
   chips.innerHTML = rows.map(([label, dir]) =>
     `<span class="archive-preview-chip"><b>${label}</b> ${escape(dir)}\\作者（账号）</span>`
@@ -2520,61 +3281,15 @@ async function loadArchiveRoot() {
       $('#btn-set-archive-root').hidden = locked;
       $('#btn-browse-folder').hidden = locked;
       if (locked) $('#folder-browser').style.display = 'none';
+      $('#archive-hint').hidden = !locked;
       $('#archive-hint').textContent = locked
         ? '当前目录由运行环境指定；作品仍按平台与「作者（账号）」归档。'
-        : '选择盘符和文件夹并保存后，下载时自动建立对应平台子文件夹（微博 / 小红书 / 抖音），其下再按「作者（账号）」保存；重启后始终记忆下载历史与所属作者目录。';
+        : '';
       renderArchivePreview(base, r.platform_paths);
       syncDriveControls(base);
-      firstLaunchPathPending = !locked && r.configured === false;
-      maybePromptFirstLaunchPath();
     }
   } catch (e) {}
 }
-
-function maybePromptFirstLaunchPath() {
-  if (!disclaimerAccepted || !firstLaunchPathPending || firstLaunchPathPrompted) return;
-  const dialog = $('#first-path-dialog');
-  if (!dialog || dialog.open) return;
-  firstLaunchPathPrompted = true;
-  const defEl = $('#first-path-default');
-  if (defEl) defEl.textContent = savedArchiveBase || $('#archive-root')?.value || '';
-  dialog.showModal();
-}
-
-$('#btn-first-path-default')?.addEventListener('click', async () => {
-  const dialog = $('#first-path-dialog');
-  const target = savedArchiveBase || $('#archive-root')?.value?.trim() || '';
-  if (target) {
-    try {
-      const r = await fetchWithRetry('/api/archive_root', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({path: target})
-      }, {tries: 2});
-      if (r.ok && r.data?.ok) {
-        const confirmed = r.data.base_path || target;
-        firstLaunchPathPending = false;
-        savedArchiveBase = confirmed;
-        $('#archive-root').value = confirmed;
-        renderArchivePreview(confirmed, r.data.platform_paths);
-        syncDriveControls(confirmed);
-        toast('已确认默认下载路径：' + confirmed, 'success', 3500);
-      }
-    } catch {}
-  }
-  if (dialog?.open) dialog.close();
-});
-
-$('#btn-first-path-custom')?.addEventListener('click', () => {
-  const dialog = $('#first-path-dialog');
-  if (dialog?.open) dialog.close();
-  firstLaunchPathPending = false;
-  const input = $('#archive-root');
-  if (input) input.scrollIntoView({behavior: 'smooth', block: 'center'});
-  const browseBtn = $('#btn-browse-folder');
-  if (browseBtn && $('#folder-browser')?.style.display === 'none') {
-    browseBtn.click();
-  }
-});
 // 带重试的 fetch（应对 server 重启期间 time_wait 偶发的 Failed to fetch）
 async function fetchWithRetry(url, opts = {}, {tries = 4, delay = 600, timeout, timeoutMessage = '请求超时，请重试。'} = {}) {
   if (opts.method && opts.method !== 'GET') {
@@ -2811,7 +3526,7 @@ function showAuthorHistory(inventory) {
   authorHistoryJob = inventory.author_folder && creator.id ? inventory.job_id : '';
   panel.hidden = !authorHistoryJob;
   if (!authorHistoryJob) return;
-  const accountLabel = inventory.platform === 'douyin' ? '抖音号' : inventory.platform === 'weibo' ? '微博号' : '小红书号';
+  const accountLabel = inventory.platform === 'douyin' ? '抖音号' : inventory.platform === 'weibo' ? '微博号' : inventory.platform === 'x' ? 'X 账号' : inventory.platform === 'bilibili' ? 'B站 UID' : '小红书号';
   $('#author-name').textContent = creator.name || '作者';
   $('#author-id').textContent = accountLabel + ' ' + (creator.account || '未读取到') + ' · ID ' + (creator.user_id || creator.id);
   $('#author-bio').textContent = creator.bio || '';
@@ -3043,7 +3758,6 @@ setInterval(() => {
       disclaimerAccepted = true;
       dialog.close();
       queueMicrotask(maybeCheckFavorites);
-      queueMicrotask(maybePromptFirstLaunchPath);
       return;
     }
     confirmBtn.disabled = true;

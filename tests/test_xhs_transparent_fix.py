@@ -8,7 +8,7 @@ from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
 CORE_PATH = PROJECT / "core" / "media_archive.py"
-SPEC = importlib.util.spec_from_file_location("local_media_archive_xhs_fix", CORE_PATH)
+SPEC = importlib.util.spec_from_file_location("public_media_archive_xhs_fix", CORE_PATH)
 CORE = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
 SPEC.loader.exec_module(CORE)

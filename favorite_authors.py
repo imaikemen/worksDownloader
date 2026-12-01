@@ -5,16 +5,18 @@ from datetime import datetime, timezone
 import json
 import logging
 import threading
+import time
 
 import app_runtime
 
 
-PLATFORMS = {"douyin", "xiaohongshu", "weibo"}
+PLATFORMS = {"douyin", "xiaohongshu", "weibo", "x", "bilibili"}
 LOCK = threading.RLock()
 checking = False
 CHECK_TIMEOUT = "更新检查超时（60 秒）。请重试或更换网络。"
 AUTH_ERRORS = {"reauthentication_required", "cookie_import_failed", "platform_cookies_missing",
                "xiaohongshu_browser_invalid", "douyin_empty_response"}
+RETRYABLE_SCAN_ERRORS = AUTH_ERRORS | {"xiaohongshu_full_inventory_failed", "creator_inventory_empty"}
 
 
 def _path():
@@ -77,7 +79,60 @@ def _sorted_rows(records):
 
 def _usable_inventory(creator, inventory, platform=None):
     items = (inventory or {}).get("items") or []
+    if platform == "bilibili" and items:
+        return True
     return bool((inventory or {}).get("complete") or (items and (creator or {}).get("access") != "public"))
+
+
+def _now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _history_snapshot(source, seen_at):
+    return {
+        "id": str(source.get("id") or ""),
+        "name": str(source.get("name") or ""),
+        "account": str(source.get("account") or ""),
+        "avatar": str(source.get("avatar") or ""),
+        "first_seen_at": str(seen_at or _now_iso()),
+        "last_seen_at": str(seen_at or _now_iso()),
+    }
+
+
+def _merge_history(previous, updated, seen_at=None):
+    ts = str(seen_at or _now_iso())
+    history = []
+    raw = (previous or {}).get("history")
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                history.append({
+                    "id": str(item.get("id") or ""),
+                    "name": str(item.get("name") or ""),
+                    "account": str(item.get("account") or ""),
+                    "avatar": str(item.get("avatar") or ""),
+                    "first_seen_at": str(item.get("first_seen_at") or item.get("seen_at") or ts),
+                    "last_seen_at": str(item.get("last_seen_at") or item.get("seen_at") or ts),
+                })
+    if not history and previous and any(previous.get(f) for f in ("id", "name", "account", "avatar")):
+        prev_ts = str(previous.get("captured_at") or previous.get("checked_at") or ts)
+        history.append(_history_snapshot(previous, prev_ts))
+    current_sig = (
+        str(updated.get("id") or ""),
+        str(updated.get("name") or ""),
+        str(updated.get("account") or ""),
+        str(updated.get("avatar") or ""),
+    )
+    if history:
+        last = history[-1]
+        last_sig = (last["id"], last["name"], last["account"], last["avatar"])
+        if last_sig == current_sig:
+            last["last_seen_at"] = ts
+        else:
+            history.append(_history_snapshot(updated, ts))
+    elif any(current_sig):
+        history.append(_history_snapshot(updated, ts))
+    return history[-50:]
 
 
 def _advance(records, key, platform, creator, inventory, job_id):
@@ -95,6 +150,7 @@ def _advance(records, key, platform, creator, inventory, job_id):
     current_ids = {str(item["id"]) for item in inventory["items"] if item.get("id")}
     if not inventory.get("complete") and previous.get("baseline_ids"):
         current_ids |= {str(x) for x in previous.get("baseline_ids") if x}
+    updated["history"] = _merge_history(previous, updated, inventory.get("captured_at"))
     updated.update(job_id=job_id, captured_at=inventory["captured_at"],
                    baseline_ids=sorted(current_ids),
                    new_count=0, latest_at=None, checked_at=None, error="")
@@ -108,7 +164,7 @@ def keep(job_id, manifest, browser=None):
     inventory = (manifest or {}).get("inventory") or {}
     if (platform not in PLATFORMS or not creator.get("id") or creator.get("single_work")
             or not creator.get("url") or not _usable_inventory(creator, inventory, platform)):
-        raise ValueError("请先成功盘点抖音、小红书或微博的作者主页。")
+        raise ValueError("请先成功盘点抖音、小红书、微博、X 或 B站的作者主页。")
     key = _key(platform, creator)
     with LOCK:
         records = _read()
@@ -205,6 +261,29 @@ def get_avatar_info(key):
         return str(row.get("platform") or ""), str(row.get("avatar") or "")
 
 
+def get_history(key):
+    with LOCK:
+        row = _read().get(str(key or ""))
+        if not row:
+            return None
+        hist = _merge_history(row, row, row.get("checked_at") or row.get("captured_at"))
+        return {
+            "key": str(row.get("key") or key),
+            "platform": str(row.get("platform") or ""),
+            "note": str(row.get("note") or ""),
+            "url": str(row.get("url") or ""),
+            "current": {
+                "id": str(row.get("id") or ""),
+                "name": str(row.get("name") or ""),
+                "account": str(row.get("account") or ""),
+                "avatar": str(row.get("avatar") or ""),
+                "captured_at": str(row.get("captured_at") or ""),
+                "checked_at": str(row.get("checked_at") or ""),
+            },
+            "history": list(reversed(hist)),
+        }
+
+
 def view():
     with LOCK:
         values = _sorted_rows(_read())
@@ -212,7 +291,11 @@ def view():
                   "latest_at", "checked_at", "error")
         return {
             "authors": [
-                {**{field: row.get(field, "") for field in fields}, "pinned": bool(row.get("pinned", False))}
+                {
+                    **{field: row.get(field, "") for field in fields},
+                    "pinned": bool(row.get("pinned", False)),
+                    "history_count": len(row.get("history") or []) or 1,
+                }
                 for row in values
             ],
             "checking": checking,
@@ -224,7 +307,7 @@ def start(scan, read_published, browser=None):
     with LOCK:
         if checking:
             return
-        records = list(_read().values())
+        records = _sorted_rows(_read())
         if not records:
             return
         checking = True
@@ -246,7 +329,7 @@ def _scan_profile(previous, scan, read_published, browser, budget):
         try:
             creator, items = scan(previous["platform"], previous["url"], selected_browser)
         except Exception as exc:
-            if getattr(exc, "code", None) not in AUTH_ERRORS or not browser or browser == selected_browser:
+            if getattr(exc, "code", None) not in RETRYABLE_SCAN_ERRORS or not browser or browser == selected_browser:
                 raise
             selected_browser = browser
             creator, items = scan(previous["platform"], previous["url"], selected_browser)
@@ -287,7 +370,11 @@ def _commit_checks(results):
         for previous, result in results:
             entry = current.get(previous["key"])
             if entry and entry["job_id"] == previous["job_id"]:
-                entry.update(result, checked_at=datetime.now(timezone.utc).isoformat())
+                now_ts = datetime.now(timezone.utc).isoformat()
+                if not result.get("error"):
+                    merged_profile = {**entry, **result}
+                    result = {**result, "history": _merge_history(entry, merged_profile, now_ts)}
+                entry.update(result, checked_at=now_ts)
                 changed = True
         if changed:
             app_runtime.atomic_json(_path(), current)
@@ -296,22 +383,33 @@ def _commit_checks(results):
 def _check_all(records, scan, read_published, browser, budget=None):
     global checking
     budget = budget or app_runtime.TimeBudget(app_runtime.CHECK_SECONDS)
+    overall_deadline = time.monotonic() + max(budget.seconds, min(1800.0, budget.seconds * max(1, len(records))))
     waiting = iter(records)
     pending = {}
 
     def submit_next():
+        total_left = overall_deadline - time.monotonic()
+        if total_left <= 0 or not budget.remaining():
+            return
         previous = next(waiting, None)
         if previous:
-            future = app_runtime.submit_operation(budget, _scan_one, previous, scan, read_published, browser, budget)
+            author_budget = app_runtime.TimeBudget(min(budget.seconds, total_left))
+            future = app_runtime.submit_operation(author_budget, _scan_one, previous, scan, read_published, browser, author_budget)
             pending[future] = previous
 
     try:
         for _ in range(4):
             submit_next()
         while pending:
-            done, _ = wait(pending, timeout=budget.remaining(), return_when=FIRST_COMPLETED)
+            idle_left = budget.remaining()
+            total_left = max(0.0, overall_deadline - time.monotonic())
+            wait_timeout = min(idle_left, total_left)
+            if wait_timeout <= 0:
+                break
+            done, _ = wait(pending, timeout=wait_timeout, return_when=FIRST_COMPLETED)
             if not done:
                 break
+            budget.progress()
             checked = []
             for future in done:
                 previous = pending.pop(future)
@@ -320,7 +418,7 @@ def _check_all(records, scan, read_published, browser, budget=None):
                 except TimeoutError:
                     result = {"error": CHECK_TIMEOUT}
                 checked.append((previous, result))
-                if budget.remaining():
+                if budget.remaining() and time.monotonic() < overall_deadline:
                     submit_next()
             _commit_checks(checked)
         _commit_checks([(previous, {"error": CHECK_TIMEOUT}) for previous in (*pending.values(), *waiting)])

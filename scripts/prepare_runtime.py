@@ -22,12 +22,12 @@ FFMPEG_ZIP_URL = os.environ.get(
     "FFMPEG_ZIP_URL",
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
 )
-REDBOOK_PKG = os.environ.get("REDBOOK_PKG", "@lucasygu/redbook")
+REDBOOK_PKG = os.environ.get("REDBOOK_PKG", "@lucasygu/redbook@0.8.2")
 
 
 def _download(url: str, dest: Path) -> None:
     print(f"Downloading {url} -> {dest.name}")
-    req = urllib.request.Request(url, headers={"User-Agent": "WorksAppreciationDownloader-CI/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "WorksDownloader-CI/2.0"})
     with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as fh:
         shutil.copyfileobj(resp, fh)
 

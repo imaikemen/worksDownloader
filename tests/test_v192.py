@@ -1,4 +1,4 @@
-﻿import unittest
+import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -104,10 +104,10 @@ class V192Tests(unittest.TestCase):
         self.assertTrue(any("mymblog" in u and "feature=1" in u for u in seen_urls))
 
     def test_v192_search_and_date_picker_ui_markers(self):
-        self.assertRegex(app_runtime.VERSION, r"^1\.\d+\.\d+$")
+        self.assertRegex(app_runtime.VERSION, r"^\d+\.\d+\.\d+$")
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn(f"<title>作品鉴赏downloader V{app_runtime.VERSION}</title>", html)
-        self.assertIn(f"<h1>作品鉴赏downloader V{app_runtime.VERSION}</h1>", html)
+        self.assertIn(f"<title>作品下载助手 v{app_runtime.VERSION}</title>", html)
+        self.assertIn(f"<h1>作品下载助手 v{app_runtime.VERSION}</h1>", html)
         self.assertIn('id="favorite-search"', html)
         self.assertIn('id="favorite-search-results"', html)
         self.assertIn('id="work-search"', html)

@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "WorksDownloader Cookie 同步助手",
+  "version": "2.0.0",
+  "description": "通过浏览器官方 cookies API 一键将已登录的抖音、小红书/RedNote、微博、X、B站会话同步到本地 WorksDownloader（支持 Edge / Chrome，免重新登录）。",
+  "permissions": [
+    "cookies"
+  ],
+  "host_permissions": [
+    "https://*.douyin.com/*",
+    "https://*.iesdouyin.com/*",
+    "https://*.xiaohongshu.com/*",
+    "https://*.rednote.com/*",
+    "https://*.weibo.com/*",
+    "https://*.weibo.cn/*",
+    "https://*.sina.com.cn/*",
+    "https://*.x.com/*",
+    "https://*.twitter.com/*",
+    "https://*.bilibili.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "同步 Cookie 到 WorksDownloader",
+    "default_popup": "popup.html"
+  }
+}

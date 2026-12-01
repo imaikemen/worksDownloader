@@ -8,10 +8,10 @@ from pathlib import Path
 import sqlite3
 
 import app_runtime
-from quality_verification import verified_work
+from quality_verification import verified_work, verify_and_upgrade_history_rows
 
 TERMINAL_STATES = {"completed", "failed", "unavailable"}
-PLATFORMS = {"douyin", "xiaohongshu", "weibo"}
+PLATFORMS = {"douyin", "xiaohongshu", "weibo", "x", "bilibili"}
 FAILURES = """
     SELECT h.*, j.archive_root, j.child_job, j.batch_job FROM history h
     LEFT JOIN history_jobs j USING (platform, work_id) WHERE h.status='failure'
@@ -208,7 +208,10 @@ def page(success_offset=0, failure_offset=0, limit=24, *, author=None):
             rows = database.execute(f"SELECT platform, work_id, title, status, updated_at, error, folder, quality FROM {source} h WHERE " + filters +
                                     " ORDER BY updated_at DESC, platform, work_id LIMIT ? OFFSET ?",
                                     (*arguments, limit, offset)).fetchall()
-            result[status] = {"total": count, "items": [dict(row) for row in rows], "more": offset + limit < count}
+            page_items = [dict(row) for row in rows]
+            if status == "success":
+                verify_and_upgrade_history_rows(page_items, database)
+            result[status] = {"total": count, "items": page_items, "more": offset + limit < count}
     return result
 
 

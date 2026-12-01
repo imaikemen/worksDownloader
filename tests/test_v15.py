@@ -21,7 +21,9 @@ class V15Tests(unittest.TestCase):
     def test_configuration_survives_independent_processes(self):
         with tempfile.TemporaryDirectory() as td:
             env = os.environ.copy()
+            env.pop('WECHAT_ARCHIVE_ROOT', None)
             env.pop('WORKS_ARCHIVE_ROOT', None)
+            env.pop('WORKS_DESTINATION_BASE', None)
             env['WORKS_ASSISTANT_DATA'] = str(Path(td)/'settings')
             selected = str(Path(td)/'中文 archive')
             code = 'import engine;engine.set_archive_root(' + repr(selected) + ')'

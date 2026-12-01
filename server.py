@@ -106,6 +106,7 @@ class DownloadRunner:
     def __init__(self):
         self.lock = threading.RLock()
         self.running = False
+        self.pause_event = threading.Event()
         self.history_run = None
         self.budget = None
         self.history_budget = None
@@ -126,10 +127,34 @@ class DownloadRunner:
                 continue
             if isinstance(saved, dict) and saved.get("job_id"):
                 self.state.update(saved, running=False, bytes_per_second=0)
-                if not saved.get("finished") or saved.get("running"):
+                if saved.get("archive_root"):
+                    try:
+                        ar = Path(str(saved["archive_root"])).expanduser().resolve()
+                        if (ar / "jobs" / str(saved["job_id"]) / "manifest.json").is_file():
+                            engine.JOB_ROOTS[str(saved["job_id"])] = ar
+                    except OSError:
+                        pass
+                if saved.get("status") in {"paused", "pausing"}:
+                    self.state.update(
+                        status="paused",
+                        finished=True,
+                        success=False,
+                        message=saved.get("message") or "上次下载已暂停，登录态正常时可随时点击「继续下载」。",
+                    )
+                elif not saved.get("finished") or saved.get("running"):
                     self.state.update(status="interrupted", finished=True, success=False,
-                                      message="上次运行已中断，可点击继续上次任务。")
+                                      message="上次运行已中断，可点击继续下载未完成任务。")
                 break
+
+    def pause(self):
+        with self.lock:
+            if not self.running and self.history_run is None:
+                return {"ok": False, "error": "当前没有正在进行的下载任务。"}
+            self.pause_event.set()
+            self.state.update(status="pausing", message="正在安全暂停，等待当前文件落盘后停止…")
+            if self.history_run is not None:
+                self.history_run["message"] = "正在安全暂停重下任务…"
+            return {"ok": True, "state": self.snapshot()}
 
     def persist(self):
         app_runtime.atomic_json(self.state_path(), self.state)
@@ -170,6 +195,7 @@ class DownloadRunner:
                 raise
             self.archive_lock = descriptor
             self.budget = self.history_budget if history else app_runtime.TimeBudget(app_runtime.DOWNLOAD_IDLE_SECONDS)
+            self.pause_event.clear()
             self.running = True
         if history:
             self._run(job_id, ids, retry, prepared, allow_lower, guest_only)
@@ -266,14 +292,23 @@ class DownloadRunner:
                     self.state["prepared"] = True
             previous_bytes, previous_time = 0, time.monotonic()
             last_progress = (0, 0)
+            last_status_at = 0.0
+            status = {"job": {"counts": {}}}
             saved_history = set()
             while True:
-                try:
-                    worker, _ = self.budget.call(engine.worker_for_selection, job_id, ids)
-                except app_runtime.OperationTimeout:
-                    # Reap active workers without starting queued work after the deadline.
-                    worker, _ = engine.worker_for_selection(job_id, [])
-                status = engine.job_status(job_id)
+                pausing = self.pause_event.is_set()
+                if pausing:
+                    worker, processed = engine.worker_for_selection(job_id, [])
+                else:
+                    try:
+                        worker, processed = self.budget.call(engine.worker_for_selection, job_id, ids)
+                    except app_runtime.OperationTimeout:
+                        # Reap active workers without starting queued work after the deadline.
+                        worker, processed = engine.worker_for_selection(job_id, [])
+                now = time.monotonic()
+                if processed or not worker.get("active") or now - last_status_at >= 1.2:
+                    status = engine.job_status(job_id)
+                    last_status_at = now
                 disk = engine.selection_disk_status(job_id, ids)
                 unsaved = set(disk.get("history") or []) - saved_history
                 if unsaved:
@@ -298,30 +333,46 @@ class DownloadRunner:
                     self.budget.progress()
                     last_progress = key
                 with self.lock:
-                    self.state.update(completed=ready, disk_ready=ready, failed=failed, processing=pending,
-                                      transferred_bytes=transferred, bytes_per_second=speed,
-                                      quality_fallback=quality_fallback,
-                                      message=f"已核验 {ready}，失败 {failed}，待处理 {pending}，共 {len(ids)}")
-                    if not worker.get("active") and waiting:
-                        self.state.update(status="waiting_for_reauthentication", message="平台要求登录。可尝试免登录重试，或重新导入 Cookie 后继续。")
-                        break
-                    if not worker.get("active") and not pending:
-                        success = ready == len(ids) and not failed and not disk.get("missing")
-                        quality_note = f"，{quality_fallback} 件含非最高画质或备用图" if quality_fallback else ""
-                        folders = {row[6] for row in disk.get("history", []) if row[3] == "success" and row[6]}
-                        author_folder = self.state.get("author_folder")
-                        preferred = str(engine.job_root(job_id) / author_folder) if author_folder else ""
-                        saved_folder = preferred if preferred in folders else next(iter(folders)) if len(folders) == 1 else None
-                        self.state.update(success=success, status="completed" if success else "completed_with_failures",
-                                          saved_folder=saved_folder,
-                                          message=f"核验结束：成功 {ready}，失败 {failed}，损坏或缺失 {disk.get('missing', 0)}{quality_note}")
-                        break
-                    if not self.budget.remaining() and not worker.get("active"):
-                        self.state.update(status="stalled", message=DOWNLOAD_TIMEOUT)
-                        break
+                    if pausing:
+                        self.state.update(
+                            completed=ready, disk_ready=ready, failed=failed, processing=pending,
+                            transferred_bytes=transferred, bytes_per_second=speed,
+                            quality_fallback=quality_fallback,
+                            status="pausing" if worker.get("active") else "paused",
+                            message=(
+                                f"正在安全暂停，等待 {worker.get('active')} 个当前文件落盘…"
+                                if worker.get("active")
+                                else f"已暂停下载（已完成 {ready}/{len(ids)}，剩余 {pending} 件未完成）。重启软件或电脑后仍可随时点击「继续下载」。"
+                            ),
+                        )
+                        if not worker.get("active"):
+                            self.state.update(success=False, status="paused")
+                            break
+                    else:
+                        self.state.update(completed=ready, disk_ready=ready, failed=failed, processing=pending,
+                                          transferred_bytes=transferred, bytes_per_second=speed,
+                                          quality_fallback=quality_fallback,
+                                          message=f"已核验 {ready}，失败 {failed}，待处理 {pending}，共 {len(ids)}")
+                        if not worker.get("active") and waiting:
+                            self.state.update(status="waiting_for_reauthentication", message="平台要求登录。可尝试免登录重试，或重新导入 Cookie 后继续。")
+                            break
+                        if not worker.get("active") and not pending:
+                            success = ready == len(ids) and not failed and not disk.get("missing")
+                            quality_note = f"，{quality_fallback} 件含非最高画质或备用图" if quality_fallback else ""
+                            folders = {row[6] for row in disk.get("history", []) if row[3] == "success" and row[6]}
+                            author_folder = self.state.get("author_folder")
+                            preferred = str(engine.job_root(job_id) / author_folder) if author_folder else ""
+                            saved_folder = preferred if preferred in folders else next(iter(folders)) if len(folders) == 1 else None
+                            self.state.update(success=success, status="completed" if success else "completed_with_failures",
+                                              saved_folder=saved_folder,
+                                              message=f"核验结束：成功 {ready}，失败 {failed}，损坏或缺失 {disk.get('missing', 0)}{quality_note}")
+                            break
+                        if not self.budget.remaining() and not worker.get("active"):
+                            self.state.update(status="stalled", message=DOWNLOAD_TIMEOUT)
+                            break
                     if changed:
                         self.persist()
-                time.sleep(0.4)
+                time.sleep(0.15)
         except TimeoutError:
             with self.lock:
                 self.state.update(status="stalled", message=DOWNLOAD_TIMEOUT, success=False)
@@ -390,6 +441,25 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # 静默日志
 
+    def _extension_cors_origin(self):
+        origin = str(self.headers.get("Origin") or "").strip()
+        if origin.startswith(("chrome-extension://", "extension://", "moz-extension://")):
+            return origin
+        return ""
+
+    def do_OPTIONS(self):
+        origin = self._extension_cors_origin()
+        self.send_response(204 if origin else 403)
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Works-Bridge")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Vary", "Origin")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        self.close_connection = True
+
     def _send_json(self, obj, code=200):
         receipt = getattr(self, "_receipt", None)
         if receipt is not None and code < 300 and obj.get("ok"):
@@ -397,6 +467,11 @@ class Handler(BaseHTTPRequestHandler):
             self._receipt = None
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
+        origin = self._extension_cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Vary", "Origin")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -476,19 +551,45 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_file(INDEX)
             return self._send_json({"ok": False, "error": "index.html \u7f3a\u5931"}, 404)
 
+        if path == "/favicon.ico":
+            ico = HERE / "app_icon.ico"
+            if ico.is_file():
+                return self._send_file_bytes(ico.read_bytes(), "image/x-icon", cache=True)
+            return self._send_json({"ok": False}, 404)
+
+        if path == "/app-icon.png":
+            png = HERE / "app_icon.png"
+            if png.is_file():
+                return self._send_file_bytes(png.read_bytes(), "image/png", cache=True)
+            return self._send_json({"ok": False}, 404)
+
         if path == "/api/health":
             return self._send_json({"ok": True, "version": app_runtime.VERSION, "pid": os.getpid(), "log_dir": str(LOG_DIR)})
 
         if path == "/api/selfcheck":
             return self._send_json(engine.self_check())
 
+        if path == "/api/cookie-status":
+            try:
+                return self._send_json({"ok": True, "platforms": engine.cookie_status_summary(), "port": _ACTIVE_PORT})
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": str(exc)}, 500)
+
         if path == "/api/favorite-authors":
             return self._send_json({"ok": True, **favorite_authors.view()})
+
+        if path == "/api/favorite-author-history":
+            key = (qs.get("key") or [""])[0].strip()
+            info = favorite_authors.get_history(key)
+            if not info:
+                return self._send_json({"ok": False, "error": "未找到该常看作者记录。"}, 404)
+            return self._send_json({"ok": True, **info})
 
         if path == "/api/author-avatar":
             key = (qs.get("key") or [""])[0].strip()
             platform = (qs.get("platform") or [""])[0].strip()
             avatar_url = (qs.get("url") or [""])[0].strip()
+            snapshot = (qs.get("snapshot") or [""])[0].strip() == "1"
             if key:
                 info = favorite_authors.get_avatar_info(key)
                 if info:
@@ -497,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
                         platform = fav_platform
                     if not avatar_url:
                         avatar_url = fav_url
-            result = engine.fetch_author_avatar(platform, avatar_url, key=key)
+            result = engine.fetch_author_avatar(platform, avatar_url, key=key, snapshot=snapshot)
             if result:
                 return self._send_file_bytes(*result, cache=True)
             return self._send_json({"ok": False, "error": "头像暂不可用"}, 404)
@@ -564,7 +665,6 @@ class Handler(BaseHTTPRequestHandler):
                 "base_path": str(base_path),
                 "archive_root": str(archive_root),
                 "platform_paths": engine.platform_paths_for_base(base_path),
-                "configured": engine.is_destination_configured(),
                 "fixed": engine.fixed_archive_path(platform),
                 "explicit_override": bool(engine._EXPLICIT_ROOT),
             })
@@ -728,6 +828,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(saved["response"])
             self._receipt, self._fingerprint = receipt, fingerprint
 
+        if path == "/api/pause":
+            result = RUNNER.pause()
+            return self._send_json(result, 200 if result.get("ok") else 409)
+
         if path == "/api/resume":
             if RUNNER.busy():
                 return self._send_json({"ok": False, "error": "已有下载任务正在进行。"}, 409)
@@ -736,14 +840,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "没有可继续的任务"}, 400)
             if saved.get("status") == "completed":
                 return self._send_json({"ok": True, "state": saved})
+            browser = str((data or {}).get("browser") or "").strip().lower() or None
             if engine.uses_old_destination(saved["job_id"], saved.get("platform")):
                 entries = engine.retry_batch_entries(saved["job_id"], saved["ids"])
                 if not entries:
                     return self._send_json({"ok": False, "error": "找不到上次的作者清单，请重新盘点。"}, 404)
                 RUNNER.start_history(entries, allow_lower=saved.get("allow_lower", False), guest_only=saved.get("guest_only", False))
                 return self._send_json({"ok": True, "state": RUNNER.snapshot()})
+            try:
+                prep = engine.prepare_resume_selection(
+                    saved["job_id"],
+                    saved["ids"],
+                    archive_root=saved.get("archive_root"),
+                    browser=browser,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": str(exc)}, 422)
             retry = saved.get("status") == "completed_with_failures" or saved.get("retry_requested", False)
-            prepared = saved.get("status") in {"stalled", "interrupted"} and saved.get("prepared", False)
+            prepared = bool(prep.get("prepared")) or (
+                saved.get("status") in {"paused", "stalled", "interrupted", "waiting_for_reauthentication"}
+                and saved.get("prepared", False)
+            )
             RUNNER.start(saved["job_id"], saved["ids"], retry=retry, prepared=prepared,
                          allow_lower=saved.get("allow_lower", False), guest_only=saved.get("guest_only", False))
             return self._send_json({"ok": True, "state": RUNNER.snapshot()})
@@ -822,6 +939,34 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 INVENTORY_LOCK.release()
 
+        if path == "/api/inspect-continue":
+            if RUNNER.busy():
+                return self._send_json({"ok": False, "error": "下载中请等待当前任务结束后再继续盘点。"}, 409)
+            job_id = str(data.get("job_id") or "").strip()
+            if not job_id:
+                return self._send_json({"ok": False, "error": "缺少 job_id"}, 400)
+            if not INVENTORY_LOCK.acquire(blocking=False):
+                return self._send_json({"ok": False, "error": "正在盘点，请等待当前盘点完成。"}, 409)
+            try:
+                browser = str(data.get("browser") or "").strip().lower() or None
+                budget = app_runtime.TimeBudget(app_runtime.CHECK_SECONDS)
+                future = app_runtime.submit_operation(budget, engine.continue_x_inventory, job_id, browser=browser)
+                result = future.result(timeout=budget.remaining())
+                if result.get("ok"):
+                    try:
+                        favorite_authors.record_inventory(result["job_id"], result["platform"], result.get("creator") or {},
+                                                          engine.read_manifest, browser)
+                    except (OSError, ValueError):
+                        logging.exception("could not save favorite author inventory after continue")
+                return self._send_json(result)
+            except TimeoutError:
+                return self._send_json({"ok": False, "error": INVENTORY_TIMEOUT, "code": "inventory_timeout"}, 504)
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": app_runtime.redact(str(exc)),
+                                        "code": getattr(exc, "code", "inventory_failed")}, 422)
+            finally:
+                INVENTORY_LOCK.release()
+
         if path == "/api/download":
             job_id = str(data.get("job_id") or "")
             ids = data.get("ids") or []
@@ -873,7 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
             manifest = engine.read_manifest(job_id) or {}
             allow_lower = data.get("allow_lower") is True
             options = {"guest_only": True} if data.get("guest_only") is True else {}
-            if options and manifest.get("platform") not in {"douyin", "xiaohongshu"}:
+            if options and manifest.get("platform") not in {"douyin", "xiaohongshu", "x", "bilibili"}:
                 return self._send_json({"ok": False, "error": "此平台未提供免登录重试。"}, 400)
             if allow_lower and manifest.get("platform") not in engine.AUTHOR_PLATFORMS:
                 return self._send_json({"ok": False, "error": "当前平台未提供降一级画质下载。"}, 400)
@@ -906,7 +1051,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"ok": False, "error": "这个作品已经下载成功。"}, 409)
                 allow_lower = data.get("allow_lower") is True
                 options = {"guest_only": True} if data.get("guest_only") is True else {}
-                if options and entry["platform"] not in {"douyin", "xiaohongshu"}:
+                if options and entry["platform"] not in {"douyin", "xiaohongshu", "x", "bilibili"}:
                     return self._send_json({"ok": False, "error": "此平台未提供免登录重试。"}, 400)
                 if allow_lower and entry["platform"] not in engine.AUTHOR_PLATFORMS:
                     return self._send_json({"ok": False, "error": "当前平台未提供降一级画质下载。"}, 400)
@@ -940,6 +1085,104 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return self._send_json({"ok": False, "error": str(exc)}, 500)
             return self._send_json(result)
+
+        if path == "/api/import_manual_cookie":
+            if RUNNER.busy():
+                return self._send_json({"ok": False, "error": "请等待当前下载暂停或结束后再导入 Cookie。"}, 409)
+            platform = str(data.get("platform") or "").strip().lower()
+            cookie_text = str(data.get("cookie_text") or "")
+            if not platform:
+                return self._send_json({"ok": False, "error": "缺少平台参数。"}, 400)
+            try:
+                result = engine.import_manual_cookies(platform, cookie_text)
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": str(exc)}, 422)
+            return self._send_json(result)
+
+        if path == "/api/builtin-login/open":
+            if RUNNER.busy():
+                return self._send_json({"ok": False, "error": "请等待当前下载暂停或结束后再打开登录窗口。"}, 409)
+            platform = str(data.get("platform") or "").strip().lower()
+            site = str(data.get("site") or "").strip().lower()
+            if platform not in engine.COOKIE_PLATFORMS:
+                return self._send_json({"ok": False, "error": "当前版本支持抖音、小红书、RedNote、微博、X 与 B站。"}, 400)
+            try:
+                info = open_builtin_login_window(platform, site=site)
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": str(exc)}, 422)
+            return self._send_json({"ok": True, **info})
+
+        if path == "/api/builtin-login/sync":
+            if RUNNER.busy():
+                return self._send_json({"ok": False, "error": "请等待当前下载暂停或结束后再同步 Cookie。"}, 409)
+            platform = str(data.get("platform") or "").strip().lower()
+            site = str(data.get("site") or "").strip().lower()
+            close_window = bool(data.get("close", True))
+            if platform not in engine.COOKIE_PLATFORMS:
+                return self._send_json({"ok": False, "error": "当前版本支持抖音、小红书、RedNote、微博、X 与 B站。"}, 400)
+            try:
+                result = sync_builtin_login_cookies(platform, site=site, close_window=close_window)
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": str(exc)}, 422)
+            return self._send_json(result)
+
+        if path == "/api/builtin-login/close":
+            platform = str(data.get("platform") or "").strip().lower()
+            site = str(data.get("site") or "").strip().lower()
+            close_builtin_login_window(_builtin_login_slot(platform, site) if platform else "")
+            return self._send_json({"ok": True})
+
+        if path == "/api/extension/open-folder":
+            try:
+                ext_dir = ensure_extension_folder()
+                should_open = bool(data.get("open", True)) if isinstance(data, dict) else True
+                if should_open:
+                    if os.name == "nt":
+                        subprocess.Popen(["explorer.exe", f"/select,{ext_dir}"])
+                    elif sys.platform == "darwin":
+                        subprocess.run(["open", "-R", str(ext_dir)], check=False)
+                    else:
+                        subprocess.run(["xdg-open", str(ext_dir)], check=False)
+                return self._send_json({"ok": True, "path": str(ext_dir), "port": _ACTIVE_PORT})
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": str(exc)}, 500)
+
+        if path == "/api/extension/sync-cookies":
+            if RUNNER.busy():
+                return self._send_json({"ok": False, "error": "请等待当前下载暂停或结束后再同步 Cookie。"}, 409)
+            bridge = str(self.headers.get("X-Works-Bridge") or "").strip()
+            origin = str(self.headers.get("Origin") or "").strip()
+            allowed_origin = (
+                not origin
+                or origin.startswith(("chrome-extension://", "extension://", "moz-extension://", "http://127.0.0.1"))
+            )
+            if bridge != "works-appreciation-downloader" or not allowed_origin:
+                return self._send_json({"ok": False, "error": "未授权的本地同步请求。"}, 403)
+            source_browser = str(data.get("source_browser") or "edge").strip().lower()
+            platforms_map = data.get("platforms")
+            if not isinstance(platforms_map, dict):
+                single_p = str(data.get("platform") or "").strip().lower()
+                single_c = data.get("cookies")
+                if single_p and isinstance(single_c, list):
+                    platforms_map = {single_p: single_c}
+                else:
+                    return self._send_json({"ok": False, "error": "缺少待同步的平台 Cookie 数据。"}, 400)
+            synced = {}
+            errors = {}
+            for plat, cookies in platforms_map.items():
+                plat_key = str(plat or "").strip().lower()
+                if plat_key not in engine.COOKIE_PLATFORMS or not isinstance(cookies, list) or not cookies:
+                    continue
+                try:
+                    synced[plat_key] = engine.save_extension_cookies(
+                        plat_key, cookies, source_browser=source_browser
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    errors[plat_key] = str(exc)
+            if not synced:
+                err_msg = next(iter(errors.values()), "没有同步到任何有效平台 Cookie。")
+                return self._send_json({"ok": False, "error": err_msg, "errors": errors}, 422)
+            return self._send_json({"ok": True, "source_browser": source_browser, "synced": synced, "errors": errors})
 
         if path == "/api/open_folder":
             # 在系统文件管理器中打开指定路径（绝对路径）。仅作用于已知下载根目录范围内。
@@ -979,10 +1222,122 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json({"ok": False, "error": "not found"}, 404)
 
 
-WINDOW_TITLE = f"{app_runtime.APP_NAME} V{app_runtime.VERSION}"
+WINDOW_TITLE = f"作品下载助手 v{app_runtime.VERSION}"
 _DESKTOP_WINDOW = None
 _HTTP_SERVER = None
+_ACTIVE_PORT = 18765
 _FORCE_EXIT = False
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_WINDOWS = {}
+_BUILTIN_LOGIN_TARGETS = {
+    ("douyin", ""): ("抖音登录 - 作品下载助手", "https://www.douyin.com/"),
+    ("xiaohongshu", ""): ("小红书登录 - 作品下载助手", "https://www.xiaohongshu.com/"),
+    ("xiaohongshu", "rednote"): ("RedNote 登录 - 作品下载助手", "https://www.rednote.com/"),
+    ("rednote", ""): ("RedNote 登录 - 作品下载助手", "https://www.rednote.com/"),
+    ("weibo", ""): ("微博登录 - 作品下载助手", "https://weibo.com/"),
+    ("x", ""): ("X 登录 - 作品下载助手", "https://x.com/"),
+    ("bilibili", ""): ("B站登录 - 作品下载助手", "https://www.bilibili.com/"),
+}
+
+
+def _builtin_login_slot(platform: str, site: str = "") -> str:
+    plat = str(platform or "").strip().lower()
+    st = str(site or "").strip().lower()
+    if plat == "rednote" or (plat == "xiaohongshu" and st == "rednote"):
+        return "rednote"
+    return plat
+
+
+def ensure_extension_folder() -> Path:
+    """将内置的 Edge/Chrome Manifest V3 同步插件释放到稳定的本机目录供用户一键加载。"""
+    import shutil
+    src = HERE / "browser-extension"
+    if not src.is_dir():
+        raise engine.EngineError("未找到内置的浏览器同步插件文件（browser-extension）。")
+    dst = app_runtime.DATA_DIR / "browser-extension"
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in ("manifest.json", "popup.html", "popup.js"):
+        file_src = src / name
+        if file_src.is_file():
+            shutil.copy2(file_src, dst / name)
+    return dst
+
+
+def open_builtin_login_window(platform: str, site: str = "") -> dict:
+    if _DESKTOP_WINDOW is None:
+        raise engine.EngineError("当前为纯网页模式，无法打开桌面内置登录窗口；请直接双击桌面程序启动，或使用「手动导入」/「Edge/Chrome 插件」。")
+    import webview
+    slot = _builtin_login_slot(platform, site)
+    key = ("rednote", "") if slot == "rednote" else (slot, "")
+    title, url = _BUILTIN_LOGIN_TARGETS[key]
+    with _LOGIN_LOCK:
+        old = _LOGIN_WINDOWS.pop(slot, None)
+    if old is not None:
+        try:
+            old.destroy()
+        except Exception:
+            pass
+    win = webview.create_window(title, url=url, width=1080, height=760, min_size=(720, 560), text_select=True)
+
+    def _on_closed():
+        with _LOGIN_LOCK:
+            if _LOGIN_WINDOWS.get(slot) is win:
+                _LOGIN_WINDOWS.pop(slot, None)
+
+    try:
+        win.events.closed += _on_closed
+    except Exception:
+        pass
+    with _LOGIN_LOCK:
+        _LOGIN_WINDOWS[slot] = win
+    return {"platform": slot, "url": url, "title": title}
+
+
+def close_builtin_login_window(platform: str = "") -> None:
+    slot = _builtin_login_slot(platform) if platform else ""
+    with _LOGIN_LOCK:
+        if slot:
+            targets = [_LOGIN_WINDOWS.pop(slot, None)]
+        else:
+            targets = list(_LOGIN_WINDOWS.values())
+            _LOGIN_WINDOWS.clear()
+    for win in targets:
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+
+def sync_builtin_login_cookies(platform: str, *, site: str = "", close_window: bool = True) -> dict:
+    slot = _builtin_login_slot(platform, site)
+    with _LOGIN_LOCK:
+        win = _LOGIN_WINDOWS.get(slot)
+        if win is None and slot == "rednote":
+            win = _LOGIN_WINDOWS.get("xiaohongshu")
+    if win is None:
+        raise engine.EngineError("内置登录窗口尚未打开或已关闭。请先点击「应用内窗口登录」打开平台页面并完成登录。")
+    try:
+        raw_list = win.get_cookies()
+    except Exception as exc:
+        raise engine.EngineError(f"读取内置窗口 Cookie 失败，请确认登录页面已加载完成后重试：{exc}") from exc
+    extracted = []
+    for item in raw_list or ():
+        if hasattr(item, "items"):
+            for name, morsel in item.items():
+                extracted.append({
+                    "name": str(name),
+                    "value": str(morsel.value),
+                    "domain": str(morsel["domain"] or ""),
+                    "path": str(morsel["path"] or "/"),
+                    "expires": str(morsel["expires"] or ""),
+                    "secure": bool(morsel["secure"]),
+                    "httponly": bool(morsel["httponly"]),
+                })
+    result = engine.save_webview_cookies(slot, extracted)
+    if result.get("ok") and close_window:
+        threading.Thread(target=close_builtin_login_window, args=(slot,), name="close-login-win", daemon=True).start()
+    return result
 
 
 def request_app_exit():
@@ -1050,10 +1405,12 @@ def show_desktop(url):
 
     def before_close():
         if _FORCE_EXIT:
+            close_builtin_login_window()
             return True
         if RUNNER.busy():
-            ctypes.windll.user32.MessageBoxW(None, "下载正在进行，请等待任务完成后关闭窗口。", WINDOW_TITLE, 0x40)
+            ctypes.windll.user32.MessageBoxW(None, "下载正在进行，请先点击「暂停下载」或等待任务完成后关闭窗口。", WINDOW_TITLE, 0x40)
             return False
+        close_builtin_login_window()
         return True
 
     window.events.closing += before_close
@@ -1064,33 +1421,28 @@ def show_desktop(url):
 
 
 def main(port=None, desktop=True):
-    global _HTTP_SERVER
+    global _HTTP_SERVER, _ACTIVE_PORT
     threading.Thread(target=restore_download_history, name="history-import", daemon=True).start()
     from socketserver import ThreadingMixIn
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
-        # Windows may otherwise let several old one-file EXEs bind the same
-        # 127.0.0.1:8000 socket. Requests then land on an arbitrary version,
-        # producing the observed initialization and Job mismatches.
         allow_reuse_address = False
 
         def server_bind(self):
             if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             super().server_bind()
-    # A user may already have an older one-file build running on 8000.  With
-    # exclusive binding enabled the new build must not silently share that
-    # socket (which used to make the browser land on a random old version and
-    # show stale jobs or an initialization failure).  Keep 8000 as the
-    # preferred address, but make the normal double-click workflow recover by
-    # trying the documented 8786 port, then another deterministic port, and
-    # finally an ephemeral port if both are occupied.
-    requested_port = int(port if port is not None else 0 if desktop else 8000)
-    candidates = [requested_port]
-    if requested_port == 8000:
-        candidates.extend([8786, 8787, 0])
-    elif requested_port != 0:
-        candidates.append(0)
+    if port is not None:
+        requested_port = int(port)
+        candidates = [requested_port]
+        if requested_port == 8000:
+            candidates.extend([8786, 8787, 0])
+        elif requested_port != 0:
+            candidates.append(0)
+    elif desktop:
+        candidates = [18765, 18766, 18767, 0]
+    else:
+        candidates = [8000, 8786, 8787, 0]
     server = None
     last_error = None
     for candidate in candidates:
@@ -1104,12 +1456,13 @@ def main(port=None, desktop=True):
         raise last_error or OSError("无法绑定本地服务端口")
     _HTTP_SERVER = server
     actual_port = int(server.server_address[1])
+    _ACTIVE_PORT = actual_port
     url = f"http://127.0.0.1:{actual_port}/"
     if not desktop:
-        print(f"{app_runtime.APP_NAME} V{app_runtime.VERSION} 已启动：{url}")
+        print(f"作品批量下载助手已启动：{url}")
     app_runtime.atomic_json(app_runtime.DATA_DIR / f"instance-{os.getpid()}.json",
                             {"pid": os.getpid(), "port": actual_port, "url": url, "version": app_runtime.VERSION})
-    logging.info("%s version=%s port=%s root=%s", app_runtime.APP_NAME, app_runtime.VERSION, actual_port, engine.ARCHIVE_ROOT)
+    logging.info("作品下载助手 version=%s port=%s root=%s", app_runtime.VERSION, actual_port, engine.ARCHIVE_ROOT)
     try:
         if desktop:
             thread = threading.Thread(target=server.serve_forever, name="desktop-service", daemon=True)
@@ -1130,7 +1483,7 @@ def main(port=None, desktop=True):
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="作品鉴赏downloader 本地服务")
+    parser = argparse.ArgumentParser(description="作品批量下载助手本地服务")
     parser.add_argument("--port", type=int)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()

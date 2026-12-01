@@ -1,4 +1,4 @@
-﻿import io
+import io
 import json
 import tempfile
 import unittest
@@ -217,11 +217,11 @@ class V190WeiboTests(unittest.TestCase):
             self.assertTrue(CORE._child_output_files_exist(root, vresult))
 
     def test_weibo_favorite_author_and_v190_ui_markers(self):
-        self.assertRegex(app_runtime.VERSION, r"^1\.\d+\.\d+$")
+        self.assertRegex(app_runtime.VERSION, r"^\d+\.\d+\.\d+$")
         self.assertIn("weibo", favorite_authors.PLATFORMS)
         self.assertIn("weibo", engine.AUTHOR_PLATFORMS)
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn(f"<title>作品鉴赏downloader V{app_runtime.VERSION}</title>", html)
+        self.assertIn(f"<title>作品下载助手 v{app_runtime.VERSION}</title>", html)
         self.assertIn('<option value="weibo">微博</option>', html)
         self.assertIn(".favorite-platform.weibo", html)
 
