@@ -2726,15 +2726,17 @@ def transparent_core_sha256(root: Path) -> str:
 
 
 def transparent_core_root() -> Path:
-    bundled = Path(__file__).resolve().parents[1] / "vendor" / "transparent-core"
+    here = Path(__file__).resolve().parent
+    bundled = here / "vendor" / "transparent-core"
+    source = here.parent / "android" / "core" / "wechat-archive" / "vendor" / "transparent-core"
     installed = local_data_root() / "transparent-core" / TRANSPARENT_CORE_REVISION
-    for core in (bundled, installed):
+    for core in (bundled, source, installed):
         if not core.exists():
             continue
         if transparent_core_sha256(core) != TRANSPARENT_CORE_SHA256:
             raise ArchiveError("transparent_core_invalid", f"透明派生核心校验失败：{core}", 69)
         return core
-    raise ArchiveError("transparent_core_missing", "透明派生核心未安装。请重新运行 bootstrap.ps1 -Action Install。", 69)
+    raise ArchiveError("transparent_core_missing", "透明派生核心缺失。请重新下载发行版或检出完整项目源码。", 69)
 
 
 def platform_cookie_jar(platform: str) -> Path:

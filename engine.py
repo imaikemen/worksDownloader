@@ -306,15 +306,11 @@ class EngineError(Exception):
 
 
 def _load_module():
-    """动态加载 skill 的 wechat_archive.py 为模块。"""
+    """加载随应用发布的媒体归档核心。"""
     if not SKILL_SCRIPT.is_file():
-        raise EngineError(f"找不到 skill 核心脚本：{SKILL_SCRIPT}\n请确认 skill 已安装。")
+        raise EngineError(f"找不到媒体归档核心：{SKILL_SCRIPT}\n请检查程序文件是否完整。")
     spec = importlib.util.spec_from_file_location("wechat_archive_core", str(SKILL_SCRIPT))
     mod = importlib.util.module_from_spec(spec)
-    # 核心脚本依赖 vendor/transparent-core 里的 yt_dlp，需要把该目录加入 sys.path
-    vendor_core = SKILL_SCRIPT.parents[2] / "vendor" / "transparent-core"
-    if vendor_core.is_dir() and str(vendor_core) not in sys.path:
-        sys.path.insert(0, str(vendor_core))
     assert spec.loader
     spec.loader.exec_module(mod)
     mod.operation_wait = app_runtime.operation_timeout
@@ -1885,9 +1881,6 @@ def _http_opener_with_douyin_cookie():
     else:
         # 2) 兜底：从浏览器实时提取（首次运行可能还没有 cookies/douyin.txt）
         try:
-            vendor_core = SKILL_SCRIPT.parents[2] / "vendor" / "transparent-core"
-            if vendor_core.is_dir() and str(vendor_core) not in sys.path:
-                sys.path.insert(0, str(vendor_core))
             from yt_dlp.cookies import extract_cookies_from_browser  # type: ignore
             for browser in ("firefox", "chrome", "edge"):
                 try:

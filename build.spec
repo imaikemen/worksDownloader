@@ -10,6 +10,12 @@ for file in Path('core').rglob('*'):
     if file.is_file() and '__pycache__' not in file.parts and not file.name.endswith(('.pyc', '.bak.v1')):
         datas.append((str(file), str(file.parent)))
 
+vendor = Path('android/core/wechat-archive/vendor/transparent-core')
+for file in vendor.rglob('*'):
+    if file.is_file() and '__pycache__' not in file.parts and file.suffix != '.pyc':
+        destination = Path('core/vendor/transparent-core') / file.parent.relative_to(vendor)
+        datas.append((str(file), str(destination)))
+
 binaries = []
 hiddenimports = [
     'PIL.Image', 'PIL.JpegImagePlugin', 'PIL.PngImagePlugin',
@@ -29,13 +35,9 @@ datas += desktop[0]
 binaries += desktop[1]
 hiddenimports += desktop[2]
 
-pathex = ['.']
-if Path('core/vendor/transparent-core').is_dir():
-    pathex.append('core/vendor/transparent-core')
-
 a = Analysis(
     ['server.py'],
-    pathex=pathex,
+    pathex=['.'],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

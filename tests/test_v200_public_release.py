@@ -60,6 +60,7 @@ class V200PublicReleaseTests(unittest.TestCase):
 
         self.assertTrue((PROJECT / "core" / "media_archive.py").is_file())
         self.assertFalse((PROJECT / "wechat-archive").exists())
+        self.assertTrue((CORE.transparent_core_root() / "yt_dlp" / "__init__.py").is_file())
 
         for unsupported in (
             "https://www.youtube.com/watch?v=demo",
