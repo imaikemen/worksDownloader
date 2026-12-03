@@ -54,7 +54,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='WorksDownloader-v2.0.0-Public',
+    name='WorksDownloader-v2.1.1-Portable',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

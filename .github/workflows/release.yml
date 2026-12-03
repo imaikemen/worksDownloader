@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v2.1.1' # Published with the signed Android APK.
   workflow_dispatch:
 
 permissions:
@@ -68,8 +69,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path 'release-assets' | Out-Null
-          Copy-Item 'dist\WorksDownloader-v2.0.0-Public.exe' 'release-assets\WorksDownloader-v2.0.0-Portable.exe'
-          Copy-Item 'dist\installer\WorksDownloader-v2.0.0-Setup.exe' 'release-assets\WorksDownloader-v2.0.0-Setup.exe'
+          Copy-Item 'dist\WorksDownloader-v2.1.1-Portable.exe' 'release-assets\WorksDownloader-v2.1.1-Portable.exe'
+          Copy-Item 'dist\installer\WorksDownloader-v2.1.1-Setup.exe' 'release-assets\WorksDownloader-v2.1.1-Setup.exe'
           $lines = Get-ChildItem 'release-assets\*.exe' | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
             "$h  $($_.Name)"
@@ -89,6 +90,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-assets/WorksDownloader-v2.0.0-Setup.exe
-            release-assets/WorksDownloader-v2.0.0-Portable.exe
+            release-assets/WorksDownloader-v2.1.1-Setup.exe
+            release-assets/WorksDownloader-v2.1.1-Portable.exe
             release-assets/SHA256SUMS.txt

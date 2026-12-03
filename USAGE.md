@@ -1,6 +1,6 @@
-# WorksDownloader v2.0.0 使用指南
+# WorksDownloader v2.1.1 Windows 使用指南
 
-欢迎使用 **WorksDownloader v2.0.0**！本工具支持 **抖音、小红书（国内版 `xiaohongshu.com` 与海外版 `rednote.com`）、微博、X（Twitter）、哔哩哔哩（B站）** 五大平台公开作品的本地盘点、原画质核验保存与分类管理。
+欢迎使用 **WorksDownloader v2.1.1**！本工具支持 **抖音、小红书（国内版 `xiaohongshu.com` 与海外版 `rednote.com`）、微博、X（Twitter）、哔哩哔哩（B站）** 五大平台公开作品的本地盘点、原画质核验保存与分类管理。[安卓版使用与构建](./android/使用与构建.md)
 
 > **使用前请知悉**：本软件仅用于**个人学习、技术研究与创作者备份自有公开作品**，不绕过任何付费或私密权限。请遵守法律法规与各平台规则，严禁商业用途或二次侵权传播；如涉版权异议请于 24 小时内删除相关文件。
 
@@ -8,12 +8,7 @@
 
 ## 一、下载与安装
 
-在 GitHub 仓库右侧 **Releases** 页面下载最新安装包，提供两种方式任选其一：
-
-| 版本 | 文件名 | 适用人群 |
-| :--- | :--- | :--- |
-| **安装版（推荐）** | `WorksDownloader-v2.0.0-Setup.exe` | 希望自动创建桌面/开始菜单快捷方式、后续可通过 Windows 设置或卸载向导一键卸载的用户 |
-| **便携版（免安装）** | `WorksDownloader-v2.0.0-Portable.exe` / `WorksDownloader-v2.0.0-Public.exe` | 希望直接双击运行、放到 U 盘或任意文件夹随开随用的用户 |
+下载后双击打开便携版，无需安装。程序顶栏的「GitHub 项目主页」可打开项目页面。[下载 Windows v2.1.1 便携版](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.1/WorksDownloader-v2.1.1-Portable.exe)
 
 ### 关于 Windows SmartScreen「未知发布者」提示
 
@@ -22,10 +17,10 @@
 1. 点击弹窗中的 **「更多信息」**；
 2. 点击下方的 **「仍要运行」** 即可正常安装或启动。
 
-如需核验下载文件未被篡改，可在 PowerShell 中核对 Releases 附带的 `SHA256SUMS.txt` / `SHA256SUMS-v2.0.0.txt`：
+可在 PowerShell 中计算文件的 SHA-256，并与 Release 附带的 `SHA256SUMS.txt` 核对。
 
 ```powershell
-Get-FileHash .\WorksDownloader-v2.0.0-Public.exe -Algorithm SHA256
+Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
 ```
 
 ---

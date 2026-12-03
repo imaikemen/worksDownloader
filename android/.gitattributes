@@ -1,0 +1,2 @@
+# Bind the APK inputs to the same source bytes on Windows and Linux.
+* -text

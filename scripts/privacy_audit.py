@@ -49,18 +49,23 @@ _TEXT_EXTS = {
     ".py", ".html", ".js", ".css", ".md", ".txt", ".yml", ".yaml",
     ".spec", ".bat", ".iss", ".json", ".toml", ".cfg", ".ini",
 }
+_THIRD_PARTY_TEXT = (
+    "android/core/licenses/",
+    "android/core/runtime/redbook/node_modules/",
+    "android/core/wechat-archive/references/",
+    "android/core/wechat-archive/vendor/",
+)
 
 
 def _candidate_files() -> list[Path]:
     try:
         res = subprocess.run(
-            ["git", "ls-files"],
+            ["git", "ls-files", "-z"],
             cwd=str(ROOT),
             capture_output=True,
-            text=True,
             check=True,
         )
-        tracked = [ROOT / line.strip() for line in res.stdout.splitlines() if line.strip()]
+        tracked = [ROOT / name for name in res.stdout.decode("utf-8").split("\0") if name]
         if tracked:
             return [p for p in tracked if p.is_file()]
     except Exception:
@@ -90,7 +95,9 @@ def main() -> int:
 
     for path in _candidate_files():
         rel = path.relative_to(ROOT).as_posix()
-        if path.name in _FORBIDDEN_FILES or path.suffix.lower() in {".sqlite", ".sqlite3", ".db", ".exe"}:
+        if path.name in _FORBIDDEN_FILES or path.suffix.lower() in {
+            ".sqlite", ".sqlite3", ".db", ".exe", ".apk", ".keystore", ".jks", ".p12",
+        }:
             errors.append(f"Forbidden runtime/personal file tracked: {rel}")
             continue
         if rel.startswith("licenses/") or rel == "LICENSE":
@@ -105,7 +112,7 @@ def main() -> int:
             errors.append(f"Unreadable file {rel}: {exc}")
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
-            if ai_regex.search(line):
+            if not rel.startswith(_THIRD_PARTY_TEXT) and ai_regex.search(line):
                 errors.append(f"Forbidden term match in {rel}:{lineno}")
             if personal_regex.search(line):
                 errors.append(f"Hardcoded personal path in {rel}:{lineno}: {line.strip()[:80]}")

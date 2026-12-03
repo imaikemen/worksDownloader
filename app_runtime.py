@@ -14,15 +14,28 @@ from pathlib import Path
 import bundled_runtime
 
 APP_NAME = '作品鉴赏downloader'
-VERSION = '2.0.0'
+VERSION = '2.1.1'
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get('WORKS_ASSISTANT_DATA') or Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'WorksAppreciationDownloader')
+
+
+def windows_data_dir():
+    local = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
+    existing = local / 'WorksDownloader'
+    public = local / 'WorksAppreciationDownloader'
+    markers = ('settings.json', 'download-history.sqlite3', 'favorite-authors.json')
+    if any((existing / name).is_file() for name in markers) and not any((public / name).is_file() for name in markers):
+        return existing
+    return public
+
+
+DATA_DIR = Path(os.environ['WORKS_ASSISTANT_DATA']) if os.environ.get('WORKS_ASSISTANT_DATA') else windows_data_dir()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_PATH = DATA_DIR / 'settings.json'
 CHECK_SECONDS = 60
 DOWNLOAD_IDLE_SECONDS = 60
 _budget = ContextVar('operation_budget', default=None)
 favorite_baseline = ContextVar('favorite_baseline', default=())
+favorite_download = ContextVar('favorite_download', default=False)
 _operation_slots = threading.BoundedSemaphore(12)
 
 

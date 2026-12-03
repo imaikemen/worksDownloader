@@ -78,6 +78,9 @@ def local_data_root() -> Path:
     if override:
         return Path(override)
     if os.name == "nt":
+        desktop = sys.modules.get("app_runtime")
+        if desktop is not None:
+            return desktop.windows_data_dir()
         return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "WorksAppreciationDownloader"
     return Path.home() / ".local" / "share" / "WorksAppreciationDownloader"
 
@@ -4114,13 +4117,17 @@ def _xhs_cdn_object_matches_cloud_original(url: str, data: bytes, size: tuple[in
     return not cloud_md5 and not cloud_bytes
 
 
-def fetch_xhs_image(originals, alternatives, expected, referer, *, allow_lower=False):
+def fetch_xhs_image(originals, alternatives, expected, referer, *, allow_lower=False, original_only=False):
     best = None
     best_rank = None
     cdn_sources = prefer_image_routes([url for url in originals if xhs_image_source(url) == "cdn_object"])
     other_sources = prefer_image_routes([url for url in originals if xhs_image_source(url) != "cdn_object"])
     sources = cdn_sources + other_sources
     alt_sources = prefer_image_routes(alternatives)
+    if original_only:
+        sources = prefer_image_routes([url for url in dict.fromkeys((*originals, *alternatives))
+                                       if xhs_image_source(url) == "cdn_object"])
+        alt_sources = []
     for candidate, fallback in [(url, False) for url in sources] + [(url, True) for url in alt_sources]:
         started = time.monotonic()
         try:
@@ -4129,6 +4136,8 @@ def fetch_xhs_image(originals, alternatives, expected, referer, *, allow_lower=F
                                     headers={"Referer": _xhs_cdn_referer(candidate, referer), "User-Agent": DOUYIN_USER_AGENT},
                                     complete_image=not fallback and xhs_image_source(candidate) == "cdn_object")
             if media_extension_from_bytes("", "", fetched[0]) == ".bin":
+                continue
+            if original_only and xhs_image_source(fetched[2]) != "cdn_object":
                 continue
             size = image_size(fetched[0])
             record_image_route(candidate, len(fetched[0]) / max(0.05, time.monotonic() - started))
@@ -4193,6 +4202,7 @@ def finalize_xiaohongshu_image_text(
     missing_images = 0
     preview_fallback_images = 0
     allow_lower = bool(manifest.get("allow_lower_quality"))
+    image_options = {"original_only": True} if manifest.get("original_only") and not allow_lower else {}
     initial_live_groups = list(info.get("_xhs_live_photo_groups") or [])
     if not initial_live_groups and info.get("_xhs_live_photo_urls"):
         initial_live_groups = [list(info.get("_xhs_live_photo_urls") or [])]
@@ -4232,11 +4242,13 @@ def finalize_xiaohongshu_image_text(
     results = _run_bounded_tasks(
         _XHS_IMAGE_POOL,
         6,
-        lambda pair: fetch_xhs_image(*pair, allow_lower=allow_lower),
+        lambda pair: fetch_xhs_image(*pair, allow_lower=allow_lower, **image_options),
         candidates,
     )
     for (fetched, using_fallback, size), (_, _, expected, _) in zip(results, candidates):
         if fetched is None:
+            if image_options:
+                raise ArchiveError("image_resolution_unavailable", "未能取得小红书原图，已跳过衍生图或备用图。", 69)
             missing_images += 1
             continue
         data, content_type, final_url = fetched
@@ -8175,6 +8187,9 @@ def _submit_creator_batch_children_unlocked(manifest: dict, manifest_path: Path,
                     changed = True
                 if manifest.get("allow_lower_quality"):
                     child_manifest["allow_lower_quality"] = True
+                    changed = True
+                if manifest.get("automatic_update"):
+                    child_manifest["original_only"] = True
                     changed = True
                 if item.get("guest_only"):
                     child_manifest["guest_only"] = True

@@ -111,6 +111,14 @@ class DownloadRunner:
         self.budget = None
         self.history_budget = None
         self.archive_lock = None
+        self.idle = threading.Condition(self.lock)
+        self.automatic_queue = {}
+        self.automatic_worker = False
+        self.automatic_preparing = False
+        self.automatic_key = None
+        self.automatic_author = None
+        self.automatic_message = ""
+        self.manual_state = None
         self.state = {"running": False, "job_id": None, "total": 0, "completed": 0,
                       "failed": 0, "processing": 0, "disk_ready": 0, "message": "就绪",
                       "finished": False, "success": False, "status": "idle", "ids": []}
@@ -148,7 +156,7 @@ class DownloadRunner:
 
     def pause(self):
         with self.lock:
-            if not self.running and self.history_run is None:
+            if self.automatic_key or (not self.running and self.history_run is None):
                 return {"ok": False, "error": "当前没有正在进行的下载任务。"}
             self.pause_event.set()
             self.state.update(status="pausing", message="正在安全暂停，等待当前文件落盘后停止…")
@@ -157,13 +165,75 @@ class DownloadRunner:
             return {"ok": True, "state": self.snapshot()}
 
     def persist(self):
-        app_runtime.atomic_json(self.state_path(), self.state)
+        if self.manual_state is None:
+            app_runtime.atomic_json(self.state_path(), self.state)
 
     def busy(self):
         with self.lock:
             return self.running or self.history_run is not None
 
-    def start(self, job_id, ids, retry=False, prepared=False, *, history=False, allow_lower=False, guest_only=False):
+    def queue_automatic(self, keys):
+        with self.idle:
+            self.automatic_queue.update(dict.fromkeys(keys))
+            if not self.automatic_worker:
+                self.automatic_worker = True
+                threading.Thread(target=self._run_automatic_queue, name="automatic-downloads", daemon=True).start()
+
+    def _run_automatic_queue(self):
+        while True:
+            with self.idle:
+                self.idle.wait_for(lambda: not self.automatic_queue or not self.busy())
+                if not self.automatic_queue:
+                    self.automatic_worker = False
+                    return
+            with MUTATION_LOCK:
+                with self.lock:
+                    if self.busy():
+                        continue
+                    key = next(iter(self.automatic_queue))
+                    self.automatic_queue.pop(key)
+                    self.automatic_preparing = True
+                name = ""
+                try:
+                    batch = favorite_authors.automatic_batch(key)
+                    if not batch:
+                        continue
+                    platform, creator, items = batch
+                    name = creator.get("name") or creator["id"]
+                    budget = app_runtime.TimeBudget(app_runtime.DOWNLOAD_IDLE_SECONDS)
+                    job_id, ids, archived = budget.call(engine.stage_automatic_download, platform, creator, items)
+                    favorite_authors.finish_automatic(key, archived)
+                    if job_id:
+                        if not self.start(job_id, ids, automatic_key=key):
+                            raise engine.EngineError("已有下载任务正在进行。")
+                    else:
+                        with self.lock:
+                            self.automatic_message = f"{name} 的更新已归档"
+                except Exception:
+                    logging.exception("could not start automatic download")
+                    with self.lock:
+                        self.automatic_message = f"暂时无法获取 {name or '该作者'} 的更新，下次检查时重试"
+                finally:
+                    with self.lock:
+                        self.automatic_preparing = False
+
+    def automatic_view(self):
+        with self.lock:
+            queued = len(self.automatic_queue)
+            running = bool(self.automatic_key or self.automatic_preparing)
+            if self.automatic_key:
+                name = self.automatic_author[1]
+                message = f"正在获取 {name} 的更新 · 已下载 {self.state['completed']}/{self.state['total']} 件"
+            elif self.automatic_preparing:
+                message = "正在准备自动下载…"
+            elif queued:
+                message = f"{queued} 位作者的更新等待下载…"
+            else:
+                message = self.automatic_message
+            return {"active": running or bool(queued), "running": running, "message": message}
+
+    def start(self, job_id, ids, retry=False, prepared=False, *, history=False, allow_lower=False, guest_only=False,
+              automatic_key=None):
         with self.lock:
             if self.running or (self.history_run is not None and not history):
                 return False
@@ -178,6 +248,8 @@ class DownloadRunner:
                 raise engine.EngineError("该清单已提交其他作品，重新盘点后可继续选择。")
             lock_path = root / "jobs" / ".gui-owner"
             descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            if automatic_key:
+                self.manual_state = self.state.copy()
             try:
                 mod = engine.get_mod()
                 mod.fcntl.flock(descriptor, mod.fcntl.LOCK_EX | mod.fcntl.LOCK_NB)
@@ -191,10 +263,17 @@ class DownloadRunner:
                 self.persist()
             except Exception:
                 os.close(descriptor)
-                self.state.update(running=False, finished=True, status="failed")
+                if self.manual_state is not None:
+                    self.state, self.manual_state = self.manual_state, None
+                else:
+                    self.state.update(running=False, finished=True, status="failed")
                 raise
             self.archive_lock = descriptor
             self.budget = self.history_budget if history else app_runtime.TimeBudget(app_runtime.DOWNLOAD_IDLE_SECONDS)
+            if automatic_key:
+                creator = manifest["creator"]
+                self.automatic_key = automatic_key
+                self.automatic_author = (str(creator["id"]), str(creator.get("name") or creator["id"]))
             self.pause_event.clear()
             self.running = True
         if history:
@@ -272,6 +351,7 @@ class DownloadRunner:
                               "status": "stalled" if timed_out else "completed_with_failures" if result["failed"] else "completed"}
                 self.history_run = None
                 self.history_budget = None
+                self.idle.notify_all()
 
     def _run(self, job_id, ids, retry=False, prepared=True, allow_lower=False, guest_only=False):
         if self.budget is None:
@@ -313,8 +393,11 @@ class DownloadRunner:
                 unsaved = set(disk.get("history") or []) - saved_history
                 if unsaved:
                     try:
-                        download_history.save(unsaved, author=disk.get("author"), track_attempts=True)
+                        download_history.save(unsaved, author=disk.get("author"), track_attempts=True,
+                                              automatic_author=self.automatic_author)
                         saved_history.update(unsaved)
+                        if self.automatic_key:
+                            favorite_authors.finish_automatic(self.automatic_key, {row[1] for row in unsaved if row[3] == "success"})
                     except (OSError, download_history.sqlite3.Error):
                         logging.exception("could not save download history")
                 counts = status.get("job", {}).get("counts", {})
@@ -391,9 +474,21 @@ class DownloadRunner:
                     if self.archive_lock is not None:
                         os.close(self.archive_lock)
                         self.archive_lock = None
+                    if self.automatic_key:
+                        name = self.automatic_author[1]
+                        completed = self.state["completed"]
+                        remaining = self.state["total"] - completed
+                        self.automatic_message = f"{name} · 已自动下载 {completed} 件"
+                        if remaining:
+                            self.automatic_message += f"，{remaining} 件待下次检查重试"
+                        self.state, self.manual_state = self.manual_state, None
+                        self.automatic_key = self.automatic_author = None
+                    self.idle.notify_all()
 
     def snapshot(self):
         with self.lock:
+            if self.manual_state is not None:
+                return dict(self.manual_state)
             active = dict(self.state)
             budget = self.budget if self.running else self.history_budget
             if budget is not None and not budget.remaining():
@@ -576,7 +671,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(exc)}, 500)
 
         if path == "/api/favorite-authors":
-            return self._send_json({"ok": True, **favorite_authors.view()})
+            return self._send_json({"ok": True, **favorite_authors.view(), "automatic": RUNNER.automatic_view()})
 
         if path == "/api/favorite-author-history":
             key = (qs.get("key") or [""])[0].strip()
@@ -620,6 +715,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             try:
                 offsets = [max(0, int((qs.get(key) or ["0"])[0])) for key in ("success_offset", "failure_offset")]
+                if qs.get("automatic") == ["1"]:
+                    return self._send_json({"ok": True, "success": download_history.automatic_page(offsets[0])})
+                query = (qs.get("q") or [""])[0][:120]
                 job_id = (qs.get("author_job") or [""])[0]
                 author = None
                 if job_id:
@@ -628,7 +726,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not creator.get("id") or creator.get("single_work"):
                         return self._send_json({"ok": False, "error": "没有可关联的作者。"}, 404)
                     author = (manifest["platform"], str(creator["id"]))
-                return self._send_json({"ok": True, **download_history.page(*offsets, author=author)})
+                return self._send_json({"ok": True, **download_history.page(*offsets, author=author, query=query)})
             except (ValueError, engine.EngineError):
                 return self._send_json({"ok": False, "error": "历史页码无效。"}, 400)
             except (OSError, download_history.sqlite3.Error, OverflowError):
@@ -637,7 +735,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/history-cover":
             platform = (qs.get("platform") or [""])[0]
             work_id = (qs.get("work_id") or [""])[0]
-            entry = download_history.entry(platform, work_id)
+            entry = download_history.entry(platform, work_id, automatic=qs.get("automatic") == ["1"])
             if entry:
                 try:
                     from io import BytesIO
@@ -885,14 +983,16 @@ class Handler(BaseHTTPRequestHandler):
             elif data.get("action") == "pin":
                 pinned = data.get("pinned")
                 favorite_authors.set_pin(str(data.get("key") or ""), pinned if isinstance(pinned, bool) else None)
+            elif data.get("action") == "auto-download":
+                favorite_authors.set_auto_download(str(data.get("key") or ""), data.get("enabled"))
             elif data.get("action") == "reorder":
                 favorite_authors.reorder(data.get("keys"))
             elif data.get("action") == "check":
                 favorite_authors.start(engine.scan_favorite_author, engine.favorite_work_published_at,
-                                       data.get("browser"))
+                                       data.get("browser"), on_updates=RUNNER.queue_automatic)
             else:
                 return self._send_json({"ok": False, "error": "未知的常看作者操作。"}, 400)
-            return self._send_json({"ok": True, **favorite_authors.view()})
+            return self._send_json({"ok": True, **favorite_authors.view(), "automatic": RUNNER.automatic_view()})
 
         if path == "/api/create_folder":
             parent_raw = str(data.get("parent") or "").strip()
@@ -1043,7 +1143,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in {"/api/history-retry", "/api/history-open"}:
             entry = download_history.entry(str(data.get("platform") or ""), str(data.get("work_id") or ""),
-                                           failure=path == "/api/history-retry")
+                                           failure=path == "/api/history-retry",
+                                           automatic=path == "/api/history-open" and data.get("automatic") is True)
             if not entry:
                 return self._send_json({"ok": False, "error": "这条下载历史已不存在。"}, 404)
             if path == "/api/history-retry":
@@ -1408,7 +1509,9 @@ def show_desktop(url):
             close_builtin_login_window()
             return True
         if RUNNER.busy():
-            ctypes.windll.user32.MessageBoxW(None, "下载正在进行，请先点击「暂停下载」或等待任务完成后关闭窗口。", WINDOW_TITLE, 0x40)
+            message = ("正在自动获取更新，请等待当前下载结束后关闭窗口。" if RUNNER.automatic_view()["running"]
+                       else "下载正在进行，请先点击「暂停下载」或等待任务完成后关闭窗口。")
+            ctypes.windll.user32.MessageBoxW(None, message, WINDOW_TITLE, 0x40)
             return False
         close_builtin_login_window()
         return True

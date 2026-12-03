@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 chcp 65001 >nul
 
 echo ========================================================
-echo   WorksDownloader v2.0.0 Public - 本地透明构建脚本
+echo   WorksDownloader v2.1.1 Public - 本地透明构建脚本
 echo ========================================================
 
 where python >nul 2>&1
@@ -32,5 +32,5 @@ python -m PyInstaller --clean --noconfirm build.spec
 if errorlevel 1 exit /b 1
 
 echo.
-echo 构建完成后输出位于：dist\WorksDownloader-v2.0.0-Public.exe
+echo 构建完成后输出位于：dist\WorksDownloader-v2.1.1-Portable.exe
 endlocal

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>作品下载助手 v2.0.0</title>
+<title>作品下载助手 v2.1.1</title>
 <link rel="icon" href="/favicon.ico">
 <style>
   :root{
@@ -26,6 +26,9 @@
     color:#fff;padding:18px 22px;display:flex;align-items:center;gap:12px;
     box-shadow:0 2px 10px rgba(239,68,68,.18);}
   header.app h1{font-size:18px;margin:0;font-weight:600;letter-spacing:.5px}
+  .project-link{margin-left:12px;color:#451313;background:#fff3f3;border-radius:6px;
+    padding:5px 10px;font-size:13px;font-weight:600;white-space:nowrap;text-decoration:none}
+  .project-link:hover,.project-link:focus-visible{text-decoration:underline}
   header.app .badge{background:rgba(255,255,255,.22);padding:4px 11px;border-radius:999px;
     font-size:11.5px;font-weight:600;letter-spacing:.4px}
   .header-right{margin-left:auto;display:flex;align-items:center;gap:10px}
@@ -246,6 +249,8 @@
   .favorite-note:focus{border-color:#fca5a5;box-shadow:0 0 0 3px rgba(239,68,68,.12)}
   .favorite-note-save{flex:none;height:30px;padding:0 10px}
   .favorite-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:wrap}
+  .favorite-auto{display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:0 4px;font-size:12px;color:#475569;white-space:nowrap;cursor:pointer}
+  .favorite-auto input{width:14px;height:14px;margin:0;accent-color:var(--accent);cursor:pointer}
   .favorite-pin-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0 !important;
     color:#94a3b8;border-color:#e2e8f0;transition:all .15s ease}
   .favorite-pin-btn:hover{color:#dc2626;border-color:#fca5a5;background:#fff5f5}
@@ -384,6 +389,10 @@
   /* ===== 进度面板 ===== */
   .batch-progress{display:block;width:100%;height:12px;accent-color:var(--accent);margin:12px 0}
   .history-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+  .history-panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+  .history-panel-head h2{margin:0}
+  .history-panel-head .search-dropdown{left:auto;min-width:min(340px,80vw)}
+  #automatic-history-status{color:var(--muted);font-size:12px}
   .history-column{border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
   .history-heading{margin:0 0 8px;font-size:15px;display:flex;align-items:center;justify-content:space-between}
   .history-heading span{color:var(--muted);font-variant-numeric:tabular-nums}
@@ -392,6 +401,7 @@
   .history-list{list-style:none;margin:0;padding:0;max-height:510px;overflow:auto}
   .history-item{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
   .history-item:last-child{border-bottom:0}
+  .history-item.search-hit{animation:work-flash-yellow .65s ease-in-out 2;border-radius:6px}
   .history-thumb{width:68px;height:68px;flex:none;border-radius:8px;object-fit:cover;background:#f1f5f9}
   .history-copy{min-width:0;flex:1}
   .history-action{margin-top:7px;padding:4px 9px;font-size:12px}
@@ -485,7 +495,8 @@
 
 <header class="app">
   <img src="/app-icon.png" alt="" width="28" height="28" style="border-radius:7px;object-fit:cover;box-shadow:0 2px 6px rgba(0,0,0,.18)" onerror="this.hidden=true">
-  <h1>作品下载助手 v2.0.0</h1>
+  <h1>作品下载助手 v2.1.1</h1>
+  <a class="project-link" href="https://github.com/imaikemen/worksdownloader" target="_blank" rel="noopener noreferrer">GitHub 项目主页</a>
   <div class="header-right">
     <button type="button" class="help-btn" id="btn-help" data-tip="帮助" aria-label="帮助">?</button>
     <span class="badge" id="status-badge">检测中…</span>
@@ -626,7 +637,7 @@
     <h2>下载路径</h2>
     <div class="archive-row">
       <select id="archive-drive" class="archive-drive-select" aria-label="选择盘符" title="选择盘符"></select>
-      <input id="archive-root" class="archive-path-input" type="text" placeholder="例如 D:\WorksDownloader" aria-label="当前下载根目录" />
+      <input id="archive-root" class="archive-path-input" type="text" placeholder="例如 D:\workdownloader" aria-label="当前下载根目录" />
       <button id="btn-browse-folder" class="ghost" type="button">浏览文件夹…</button>
       <button id="btn-set-archive-root" class="primary" type="button">保存路径</button>
       <button id="btn-open-archive-base" class="ghost" type="button">打开目录</button>
@@ -724,7 +735,16 @@
   </section>
 
   <section class="panel" data-history-scope="all" aria-labelledby="history-heading">
-    <h2 id="history-heading">作品下载历史</h2>
+    <div class="history-panel-head">
+      <h2 id="history-heading">作品下载历史</h2>
+      <div class="search-box" id="history-search-box">
+        <span class="search-ico" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></span>
+        <input id="history-search" type="text" role="combobox" aria-autocomplete="list" aria-controls="history-search-results"
+               aria-expanded="false" aria-label="搜索下载历史" placeholder="搜索作品名称或作者" autocomplete="off" maxlength="120">
+        <button type="button" class="search-clear" id="history-search-clear" aria-label="清空历史搜索" hidden>×</button>
+        <div class="search-dropdown" id="history-search-results" role="listbox" hidden></div>
+      </div>
+    </div>
     <div class="history-columns">
       <article class="history-column" data-history="success">
         <h3 class="history-heading">成功历史<span data-total>0</span></h3>
@@ -736,7 +756,7 @@
       </article>
       <article class="history-column" data-history="failure">
         <div class="history-heading"><h3 style="margin:0;font:inherit">失败历史</h3><div class="history-heading-tools">
-          <span data-total>0</span><button id="btn-history-retry-all" class="ghost" disabled>一键重下</button>
+          <span data-total>0</span><button id="btn-history-retry-all" class="ghost" title="重下所有失败记录" disabled>一键重下</button>
         </div></div>
         <ul class="history-list" data-items></ul>
         <div class="history-pages">
@@ -745,6 +765,21 @@
         </div>
       </article>
     </div>
+  </section>
+
+  <section class="panel" data-history-scope="auto" aria-labelledby="automatic-history-heading">
+    <div class="history-panel-head">
+      <h2 id="automatic-history-heading">自动获取更新历史</h2>
+      <span id="automatic-history-status" role="status" hidden></span>
+    </div>
+    <article class="history-column" data-history="success">
+      <h3 class="history-heading">已自动下载<span data-total>0</span></h3>
+      <ul class="history-list" data-items></ul>
+      <div class="history-pages">
+        <button class="ghost" data-page="-1" disabled>上一页</button>
+        <button class="ghost" data-page="1" disabled>下一页</button>
+      </div>
+    </article>
   </section>
 
 </div>
@@ -816,15 +851,15 @@
       </li>
       <li class="help-item">
         <div class="help-item-title">5. 常看作者管理与历史档案</div>
-        盘点作者主页后可点击「加入常看作者」。<b>点击常看卡片里的作者头像</b>，可查看该作者历次记录的<b>历史头像、历史昵称、账号与 ID</b>；点击图钉可无限置顶固定，长按卡片或拖左侧手柄可自定义排序，支持备注、单字符模糊搜索与一键检查更新。
+        盘点作者主页后可点击「加入常看作者」。<b>点击常看卡片里的作者头像</b>，可查看该作者历次记录的<b>历史头像、历史昵称、账号与 ID</b>；点击图钉可无限置顶固定，长按卡片或拖左侧手柄可自定义排序，支持备注、单字符模糊搜索与一键检查更新。勾选「自动下载更新」后，应用会在检查到新作品时按原画档下载到对应作者的文件夹，成功记录可在「自动获取更新历史」中查看。
       </li>
       <li class="help-item">
         <div class="help-item-title">6. 作品检索、按日期跳转与精细预览</div>
-        作品列表支持按文案关键词实时搜索并高亮定位，支持按年 / 月 / 日日历跳转到指定发布日期；点击单张作品卡片的「查看媒体」，可在弹窗内预览视频 / 图集 / 实况动图并按张勾选下载。
+        作品列表支持按文案关键词实时搜索并高亮定位，支持按年 / 月 / 日日历跳转到指定发布日期；点击单张作品卡片的「查看媒体」，可在弹窗内预览视频 / 图集 / 实况动图并按张勾选下载。「作品下载历史」可输入单个字符按作品名称或作者搜索成功和失败记录。
       </li>
       <li class="help-item">
         <div class="help-item-title">7. 下载路径与跨重启历史记忆</div>
-        首次使用时默认初始化为 <code>&lt;可用盘符&gt;\WorksDownloader</code>（不存在会自动创建），并自动按 <code>平台 / 作者（账号）</code> 分类归档；已配置过自有路径的用户保持原路径不变。更换目录或重启后，底部 SQLite 下载历史始终记住已下载作品与归属目录。
+        首次使用时默认初始化为 <code>&lt;可用盘符&gt;\workdownloader</code>（不存在会自动创建），并自动按 <code>平台 / 作者（账号）</code> 分类归档；已配置过自有路径的用户保持原路径不变。更换目录或重启后，底部 SQLite 下载历史始终记住已下载作品与归属目录。
       </li>
       <li class="help-item">
         <div class="help-item-title">8. 常见问题与失败重试</div>
@@ -1119,8 +1154,9 @@ document.addEventListener('keydown', event => {
 
 function updateFailureRetryButton() {
   const button = $('#btn-retry-failures');
-  if (button) button.disabled = state.downloading || state.submitting || failureSelected.size === 0;
-  const noEligibleSelection = state.downloading || state.submitting ||
+  const busy = state.downloading || state.submitting || favoriteAutomatic.running;
+  if (button) button.disabled = busy || failureSelected.size === 0;
+  const noEligibleSelection = busy ||
     !failureItems.some(row => canLowerQuality(row.platform) && failureSelected.has(String(row.id)));
   $('#btn-lower-failures').disabled = noEligibleSelection;
   $('#btn-guest-failures').disabled = noEligibleSelection;
@@ -1485,8 +1521,10 @@ async function inspect(guestOnly = false) {
 
 let favoriteAuthors = [];
 const favoriteNotes = new Map();
+const favoriteAutoPending = new Map();
 let currentFavorite = null;
 let favoriteChecking = false;
+let favoriteAutomatic = {};
 let startupUpdateChecked = false;
 let mediaRuntimeReady = false;
 let disclaimerAccepted = false;
@@ -1600,6 +1638,9 @@ function renderFavoriteAuthors() {
           <button type="button" class="ghost favorite-note-save" data-action="note">保存</button>
         </div>
         <div class="favorite-actions">
+          <label class="favorite-auto" title="检查到新作品后，按原画档下载到该作者的文件夹">
+            <input type="checkbox" class="favorite-auto-download" aria-label="自动下载 ${name} 的更新"${(favoriteAutoPending.get(author.key) ?? author.auto_download) ? ' checked' : ''}${favoriteAutoPending.has(author.key) ? ' disabled' : ''}>自动下载更新
+          </label>
           <button type="button" class="ghost favorite-pin-btn${pinned ? ' active' : ''}" data-action="pin" aria-pressed="${pinned ? 'true' : 'false'}" title="${pinned ? '取消置顶' : '置顶固定（特别关注）'}" aria-label="${pinned ? '取消置顶' : '置顶固定'} ${name}">${pinned ? PIN_ICON_FILLED_SVG : PIN_ICON_SVG}</button>
           <button class="ghost" data-action="inspect">盘点</button>
           <button class="ghost" data-action="copy" title="${url}">复制链接</button>
@@ -1633,11 +1674,28 @@ async function updateFavorites(action, data = {}) {
       timeoutMessage:FAVORITE_TIMEOUT});
     if (!response.ok || !response.data?.ok) throw new Error(response.data?.error || '暂时无法读取常看作者。');
     if (action === 'note' && favoriteNotes.get(data.key)?.trim() === data.note) favoriteNotes.delete(data.key);
-    if (request !== favoriteRequest) return;
+    if (request !== favoriteRequest) {
+      if (action === 'auto-download') void updateFavorites();
+      return;
+    }
     if (action === 'note') toast('备注已保存', 'success');
     if (action === 'pin') toast(data.pinned ? '已置顶固定该作者' : '已取消置顶', 'success', 1800);
     if (action === 'reorder') toast('已保存常看作者排序', 'success', 1600);
     const next = response.data;
+    const automatic = next.automatic || {};
+    if (JSON.stringify(automatic) !== JSON.stringify(favoriteAutomatic)) {
+      const wasActive = favoriteAutomatic.active;
+      favoriteAutomatic = automatic;
+      const status = $('#automatic-history-status');
+      status.textContent = automatic.message || '';
+      status.hidden = !automatic.message;
+      syncDownloadButtons();
+      if (wasActive || automatic.active || automatic.message) {
+        void loadDownloadHistory('auto');
+        void loadDownloadHistory();
+        if (authorHistoryJob) void loadDownloadHistory('author');
+      }
+    }
     const changed = JSON.stringify(next.authors) !== JSON.stringify(favoriteAuthors);
     favoriteAuthors = next.authors;
     if (next.checking) {
@@ -1654,6 +1712,8 @@ async function updateFavorites(action, data = {}) {
     clearTimeout(favoriteTimer);
     if (favoriteChecking) {
       favoriteTimer = setTimeout(() => void updateFavorites(), Math.min(1700, favoriteDeadline - performance.now()));
+    } else if (favoriteAutomatic.active) {
+      favoriteTimer = setTimeout(() => void updateFavorites(), 1700);
     }
   } catch (error) {
     if (request !== favoriteRequest) return;
@@ -1664,6 +1724,9 @@ async function updateFavorites(action, data = {}) {
       favoriteDeadline = 0;
       showFavoriteStatus(FAVORITE_TIMEOUT);
       renderFavoriteButtons();
+    }
+    if (!favoriteChecking && favoriteAutomatic.active) {
+      favoriteTimer = setTimeout(() => void updateFavorites(), 1700);
     }
     if (action && error.message !== FAVORITE_TIMEOUT) {
       showFavoriteStatus(error.message);
@@ -1690,6 +1753,20 @@ $('#favorite-authors').addEventListener('input', event => {
   const card = event.target.closest('[data-index]');
   const author = favoriteAuthors[Number(card?.dataset.index)];
   if (author) favoriteNotes.set(author.key, event.target.value);
+});
+$('#favorite-authors').addEventListener('change', async event => {
+  const checkbox = event.target;
+  if (!checkbox.matches('.favorite-auto-download')) return;
+  const key = checkbox.closest('[data-key]').dataset.key;
+  favoriteAutoPending.set(key, checkbox.checked);
+  checkbox.disabled = true;
+  await updateFavorites('auto-download', {key, enabled: checkbox.checked});
+  favoriteAutoPending.delete(key);
+  const current = $('#favorite-authors').querySelector(`[data-key="${CSS.escape(key)}"] .favorite-auto-download`);
+  if (current) {
+    current.checked = Boolean(favoriteAuthors.find(author => author.key === key)?.auto_download);
+    current.disabled = false;
+  }
 });
 $('#favorite-authors').addEventListener('keydown', event => {
   if (event.key !== 'Enter' || !event.target.matches('.favorite-note')) return;
@@ -2629,22 +2706,24 @@ function refreshSelection() {
 $('#btn-download').addEventListener('click', download);
 function syncDownloadButtons() {
   const busy = state.submitting || state.downloading;
-  $('#btn-download').disabled = busy || state.selected.size === 0;
+  const downloadBusy = busy || favoriteAutomatic.running;
+  $('#btn-download').disabled = downloadBusy || state.selected.size === 0;
   $('#btn-download').textContent = state.submitting ? '提交中…'
     : (busy ? (state.progressState?.status === 'stalled' ? '下载超时' : '下载中…') : '下载选中作品');
   $('#btn-inspect').disabled = busy || Boolean(state.inspecting);
   $('#btn-guest-inspect').disabled = $('#btn-inspect').disabled;
   updateXContinueButton();
   renderFavoriteButtons();
-  $('#btn-set-archive-root').disabled = busy;
+  $('#btn-set-archive-root').disabled = downloadBusy;
+  $('#btn-resume').disabled = Boolean(state.progressState?.running || favoriteAutomatic.running);
   const retryAll = $('#btn-history-retry-all');
-  retryAll.disabled = busy || !(Number(retryAll.dataset.total) > 0);
-  for (const button of document.querySelectorAll('[data-history-retry]')) button.disabled = busy;
+  retryAll.disabled = downloadBusy || !(Number(retryAll.dataset.total) > 0);
+  for (const button of document.querySelectorAll('[data-history-retry]')) button.disabled = downloadBusy;
   updateFailureRetryButton();
 }
 
 async function download() {
-  if (state.submitting || state.downloading) return;
+  if (state.submitting || state.downloading || favoriteAutomatic.running) return;
   if (!state.job_id || !state.selected.size) {
     toast('请先勾选作品', 'error');
     return;
@@ -2697,7 +2776,7 @@ function renderProgress(s) {
     pauseBtn.textContent = s.status === 'pausing' ? '正在安全暂停…' : '⏸ 暂停下载';
   }
   $('#btn-resume').hidden = !canResume;
-  $('#btn-resume').disabled = Boolean(s.running);
+  $('#btn-resume').disabled = Boolean(s.running || favoriteAutomatic.running);
   $('#btn-resume').textContent = s.status === 'paused' ? '▶ 继续未完成下载' : '▶ 继续上次任务';
   const transferred = ((s.transferred_bytes || 0) / 1048576).toFixed(1);
   const rate = s.bytes_per_second >= 1048576
@@ -3516,9 +3595,90 @@ fetch('/api/progress').then(r => r.json()).then(r => {
 
 let authorHistoryJob = '';
 const history = {
-  all: {success: 0, failure: 0, request: 0},
-  author: {success: 0, failure: 0, request: 0}
+  all: {success: 0, failure: 0, request: 0, query: ''},
+  author: {success: 0, failure: 0, request: 0},
+  auto: {success: 0, failure: 0, request: 0}
 };
+
+const historySearch = $('#history-search');
+const historySearchResults = $('#history-search-results');
+let historyMatches = null;
+let historySearchOpen = false;
+let historySearchTimer;
+
+function setHistorySearchOpen(open) {
+  historySearchOpen = open;
+  const visible = open && Boolean(history.all.query) && historyMatches !== null;
+  historySearchResults.hidden = !visible;
+  historySearch.setAttribute('aria-expanded', String(visible));
+}
+
+function renderHistoryMatches(pages) {
+  historyMatches = [...pages.success.items, ...pages.failure.items].sort((a, b) =>
+    b.match_score - a.match_score || b.updated_at.localeCompare(a.updated_at)
+  ).slice(0, 12);
+  historySearchResults.innerHTML = historyMatches.length ? historyMatches.map((item, index) => {
+    const platform = PLATFORM_LABEL[item.platform] || item.platform;
+    const details = [item.author_name, platform, item.status === 'success' ? '下载成功' : '下载失败'];
+    return `<button type="button" class="search-option" role="option" data-history-match="${index}">
+      <span class="search-option-main"><span class="search-option-title">${escape(item.title)}</span>
+      <span class="search-option-sub">${escape(details.filter(Boolean).join(' · '))}</span></span>
+    </button>`;
+  }).join('') : '<div class="search-empty">未找到匹配的历史作品</div>';
+  setHistorySearchOpen(historySearchOpen);
+}
+
+function searchDownloadHistory() {
+  clearTimeout(historySearchTimer);
+  const query = historySearch.value.trim();
+  Object.assign(history.all, {query, success: 0, failure: 0, request: history.all.request + 1});
+  $('#history-search-clear').hidden = !historySearch.value;
+  historyMatches = null;
+  setHistorySearchOpen(Boolean(query));
+  historySearchTimer = setTimeout(() => void loadDownloadHistory(), query ? 140 : 0);
+}
+
+function selectHistoryMatch(index) {
+  const item = historyMatches?.[index];
+  if (!item) return;
+  setHistorySearchOpen(false);
+  const panel = document.querySelector('[data-history-scope="all"]');
+  const column = panel.querySelector(`[data-history="${item.status}"]`);
+  const row = column.querySelector(`[data-platform="${CSS.escape(item.platform)}"][data-work-id="${CSS.escape(item.work_id)}"]`);
+  if (!row) return;
+  row.focus({preventScroll:true});
+  row.scrollIntoView({behavior:'smooth', block:'nearest'});
+  row.classList.remove('search-hit');
+  void row.offsetWidth;
+  row.classList.add('search-hit');
+  row.addEventListener('animationend', () => row.classList.remove('search-hit'), {once:true});
+}
+
+historySearch.addEventListener('input', event => {
+  if (!event.isComposing) searchDownloadHistory();
+});
+historySearch.addEventListener('compositionend', searchDownloadHistory);
+historySearch.addEventListener('focus', () => setHistorySearchOpen(true));
+historySearch.addEventListener('keydown', event => {
+  if (event.isComposing) return;
+  if (event.key === 'Escape') setHistorySearchOpen(false);
+  if (event.key === 'Enter' && historySearchOpen && historyMatches?.length) {
+    event.preventDefault();
+    selectHistoryMatch(0);
+  }
+});
+$('#history-search-clear').addEventListener('click', () => {
+  historySearch.value = '';
+  searchDownloadHistory();
+  historySearch.focus();
+});
+historySearchResults.addEventListener('click', event => {
+  const option = event.target.closest('[data-history-match]');
+  if (option) selectHistoryMatch(Number(option.dataset.historyMatch));
+});
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest('#history-search-box')) setHistorySearchOpen(false);
+});
 
 function showAuthorHistory(inventory) {
   const creator = inventory.creator || {};
@@ -3553,8 +3713,8 @@ function showAuthorHistory(inventory) {
   void loadDownloadHistory('author');
 }
 
-async function useHistoryItem(item, retry, allowLower = false, guestOnly = false) {
-  if (retry && (state.submitting || state.downloading)) return;
+async function useHistoryItem(item, retry, allowLower = false, guestOnly = false, automatic = false) {
+  if (retry && (state.submitting || state.downloading || favoriteAutomatic.running)) return;
   if (retry) {
     state.submitting = true;
     syncDownloadButtons();
@@ -3563,7 +3723,7 @@ async function useHistoryItem(item, retry, allowLower = false, guestOnly = false
     const endpoint = retry ? (item ? '/api/history-retry' : '/api/history-retry-all') : '/api/history-open';
     const response = await fetchWithRetry(endpoint, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(item ? {platform: item.platform, work_id: item.work_id, allow_lower: allowLower, guest_only: guestOnly} : {})
+      body: JSON.stringify(item ? {platform: item.platform, work_id: item.work_id, allow_lower: allowLower, guest_only: guestOnly, automatic} : {})
     }, retry ? {...DOWNLOAD_REQUEST, tries:3} : {tries:1});
     const result = response.data;
     if (!result?.ok) throw new Error(result?.error || '操作失败，请稍后重试。');
@@ -3583,14 +3743,19 @@ async function useHistoryItem(item, retry, allowLower = false, guestOnly = false
   }
 }
 
-function historyItem(item, status) {
+function historyItem(item, status, automatic) {
   const row = document.createElement('li');
   row.className = 'history-item';
+  row.dataset.platform = item.platform;
+  row.dataset.workId = item.work_id;
+  row.tabIndex = -1;
   const image = document.createElement('img');
   image.className = 'history-thumb';
   image.alt = '';
   image.loading = 'lazy';
-  image.src = '/api/history-cover?' + new URLSearchParams({platform: item.platform, work_id: item.work_id, v: item.updated_at});
+  const coverQuery = new URLSearchParams({platform: item.platform, work_id: item.work_id, v: item.updated_at});
+  if (automatic) coverQuery.set('automatic', '1');
+  image.src = '/api/history-cover?' + coverQuery;
   const copy = document.createElement('div');
   copy.className = 'history-copy';
   const title = document.createElement('strong');
@@ -3598,7 +3763,7 @@ function historyItem(item, status) {
   const meta = document.createElement('div');
   meta.className = 'history-meta';
   const time = Date.parse(item.updated_at);
-  meta.textContent = [PLATFORM_LABEL[item.platform] || item.platform,
+  meta.textContent = [item.author_name, PLATFORM_LABEL[item.platform] || item.platform,
     Number.isNaN(time) ? '' : new Date(time).toLocaleString(),
     String(item.quality || '').split(' · ').filter(label => label !== 'original_cdn')
       .map(label => label === 'api_fallback' ? '备用图' : label).join(' · '),
@@ -3609,9 +3774,9 @@ function historyItem(item, status) {
   button.textContent = retry ? '重下' : '浏览本地文件';
   if (retry) {
     button.dataset.historyRetry = '';
-    button.disabled = state.submitting || state.downloading;
+    button.disabled = state.submitting || state.downloading || Boolean(favoriteAutomatic.running);
   }
-  button.addEventListener('click', () => void useHistoryItem(item, retry));
+  button.addEventListener('click', () => void useHistoryItem(item, retry, false, false, automatic));
   copy.append(title, meta, button);
   if (item.quality?.includes('非最高画质')) meta.classList.add('quality-label');
   if (retry && canLowerQuality(item.platform)) {
@@ -3641,10 +3806,12 @@ async function loadDownloadHistory(scope = 'all') {
   const panel = document.querySelector('[data-history-scope="' + scope + '"]');
   const query = new URLSearchParams({success_offset: pageState.success, failure_offset: pageState.failure});
   if (job) query.set('author_job', job);
+  if (pageState.query) query.set('q', pageState.query);
+  if (scope === 'auto') query.set('automatic', '1');
   try {
     const r = (await fetchWithRetry('/api/history?' + query, {}, {tries:1, timeout:10000})).data;
     if (!r?.ok || request !== pageState.request || (job && job !== authorHistoryJob)) return;
-    for (const status of ['success', 'failure']) {
+    for (const status of (scope === 'auto' ? ['success'] : ['success', 'failure'])) {
       const column = panel.querySelector('[data-history="' + status + '"]');
       const page = r[status];
       if (pageState[status] && !page.items.length) {
@@ -3655,8 +3822,8 @@ async function loadDownloadHistory(scope = 'all') {
       column.querySelector('[data-total]').textContent = page.total + ' 件';
       if (scope === 'all' && status === 'failure') {
         const retry = $('#btn-history-retry-all');
-        retry.dataset.total = page.total;
-        retry.disabled = !page.total || state.submitting || state.downloading;
+        retry.dataset.total = page.all_total ?? page.total;
+        retry.disabled = !(Number(retry.dataset.total) > 0) || state.submitting || state.downloading || Boolean(favoriteAutomatic.running);
       }
       column.querySelector('[data-page="-1"]').disabled = pageState[status] === 0;
       column.querySelector('[data-page="1"]').disabled = !page.more;
@@ -3668,11 +3835,13 @@ async function loadDownloadHistory(scope = 'all') {
       if (!page.items.length) {
         const empty = document.createElement('li');
         empty.className = 'history-meta';
-        empty.textContent = status === 'success' ? '暂无成功记录' : '暂无失败记录';
+        empty.textContent = pageState.query ? '暂无匹配记录' : scope === 'auto'
+          ? '暂无自动下载记录' : status === 'success' ? '暂无成功记录' : '暂无失败记录';
         list.append(empty);
       }
-      for (const item of page.items) list.append(historyItem(item, status));
+      for (const item of page.items) list.append(historyItem(item, status, scope === 'auto'));
     }
+    if (pageState.query) renderHistoryMatches(r);
   } catch {}
 }
 for (const button of document.querySelectorAll('[data-page]')) {
@@ -3686,9 +3855,11 @@ for (const button of document.querySelectorAll('[data-page]')) {
 }
 $('#btn-history-retry-all').addEventListener('click', () => void useHistoryItem(null, true));
 void loadDownloadHistory();
+void loadDownloadHistory('auto');
 void updateFavorites();
 setInterval(() => {
   void loadDownloadHistory();
+  void loadDownloadHistory('auto');
   if (authorHistoryJob) void loadDownloadHistory('author');
 }, 15000);
 

@@ -1,12 +1,12 @@
-﻿; Inno Setup 6 Script for WorksDownloader v2.0.0 Public
+﻿; Inno Setup 6 Script for WorksDownloader v2.1.1 Public
 ; Supports both GitHub Actions CI and local builds via -DExeSource=...
 
 #define MyAppName "作品鉴赏downloader"
-#define MyAppVersion "2.0.0"
-#define MyAppExeName "WorksDownloader-v2.0.0-Public.exe"
+#define MyAppVersion "2.1.1"
+#define MyAppExeName "WorksDownloader-v2.1.1-Portable.exe"
 #define MyAppPublisher "WorksAppreciationDownloader Open Source"
 #ifndef ExeSource
-  #define ExeSource "..\dist\WorksDownloader-v2.0.0-Public.exe"
+  #define ExeSource "..\dist\WorksDownloader-v2.1.1-Portable.exe"
 #endif
 #ifndef OutputDirPath
   #define OutputDirPath "..\dist\installer"

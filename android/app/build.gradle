@@ -1,0 +1,78 @@
+plugins {
+    id "com.android.application"
+    id "com.chaquo.python"
+}
+
+android {
+    namespace "io.worksdownloader.personal"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "io.worksdownloader.personal"
+        minSdk 29
+        targetSdk 35
+        versionCode 22001
+        versionName "2.1.1"
+        ndk {
+            abiFilters "arm64-v8a", "x86_64"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets.main {
+        assets.srcDir(layout.buildDirectory.dir("generated/works-assets"))
+        jniLibs.srcDir(rootProject.file(".native/jniLibs"))
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += ["**/libworks_*.so"]
+            pickFirsts += ["**/libc++_shared.so"]
+        }
+    }
+}
+
+dependencies {
+    implementation "androidx.webkit:webkit:1.12.1"
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        def interpreter = providers.environmentVariable("WORKS_BUILD_PYTHON").orNull
+        if (interpreter != null) {
+            buildPython(interpreter)
+        }
+        pip {
+            install("Pillow==11.0.0")
+        }
+    }
+}
+
+def prepareCore = tasks.register("prepareWorksCore", Zip) {
+    from(rootProject.file("core")) {
+        exclude "**/__pycache__/**", "**/*.pyc", "**/*.map", "**/*.d.ts", "**/node_modules/.bin/**"
+    }
+    from(rootProject.file(".native/licenses")) {
+        into "licenses/android"
+    }
+    archiveFileName = "works-core.zip"
+    destinationDirectory = layout.buildDirectory.dir("generated/works-assets")
+    reproducibleFileOrder = true
+    preserveFileTimestamps = false
+    doFirst {
+        ["arm64-v8a", "x86_64"].each { abi ->
+            ["ffmpeg", "ffprobe", "node"].each { tool ->
+                if (!rootProject.file(".native/jniLibs/${abi}/libworks_${tool}.so").isFile()) {
+                    throw new GradleException("Run prepare_native.py to install Android media components.")
+                }
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(prepareCore) }

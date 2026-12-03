@@ -63,6 +63,22 @@ def connect():
             )
         """)
         database.execute("CREATE TABLE IF NOT EXISTS imported_author_roots (path TEXT PRIMARY KEY)")
+        database.execute("CREATE TABLE IF NOT EXISTS indexed_author_roots (path TEXT PRIMARY KEY)")
+        database.execute("""
+            CREATE TABLE IF NOT EXISTS author_profiles (
+                platform TEXT NOT NULL, author_id TEXT NOT NULL, name TEXT NOT NULL,
+                PRIMARY KEY (platform, author_id)
+            )
+        """)
+        database.execute("""
+            CREATE TABLE IF NOT EXISTS automatic_history (
+                platform TEXT NOT NULL, work_id TEXT NOT NULL, title TEXT NOT NULL,
+                author_id TEXT NOT NULL, author_name TEXT NOT NULL, updated_at TEXT NOT NULL,
+                folder TEXT NOT NULL, quality TEXT NOT NULL, archive_root TEXT NOT NULL,
+                child_job TEXT NOT NULL, batch_job TEXT NOT NULL, PRIMARY KEY (platform, work_id)
+            )
+        """)
+        database.execute("CREATE INDEX IF NOT EXISTS automatic_history_time ON automatic_history(updated_at DESC)")
     return database
 
 
@@ -114,7 +130,7 @@ def from_manifest(root, child, *, status=None, child_job=None, batch_job="", wor
     )
 
 
-def save(rows, *, author=None, track_attempts=False):
+def save(rows, *, author=None, track_attempts=False, automatic_author=None):
     if not rows:
         return
     with closing(connect()) as database, database:
@@ -161,10 +177,24 @@ def save(rows, *, author=None, track_attempts=False):
         database.executemany("""
             DELETE FROM history_failed_attempts WHERE platform=? AND work_id=? AND updated_at<=?
         """, ((*row[:2], row[4]) for row in rows if row[3] == "success"))
+        if automatic_author:
+            database.executemany("""
+                INSERT INTO automatic_history VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (platform, work_id) DO UPDATE SET title=excluded.title,
+                    author_id=excluded.author_id, author_name=excluded.author_name,
+                    updated_at=excluded.updated_at, folder=excluded.folder, quality=excluded.quality,
+                    archive_root=excluded.archive_root, child_job=excluded.child_job, batch_job=excluded.batch_job
+                WHERE excluded.updated_at >= automatic_history.updated_at
+            """, ((*row[:3], *automatic_author, row[4], *row[6:])
+                  for row in rows if len(row) == 11 and row[3] == "success"))
 
 
-def entry(platform, work_id, *, failure=False):
+def entry(platform, work_id, *, failure=False, automatic=False):
     with closing(connect()) as database:
+        if automatic:
+            row = database.execute("SELECT *, 'success' AS status FROM automatic_history WHERE platform=? AND work_id=?",
+                                   (platform, work_id)).fetchone()
+            return dict(row) if row else None
         if failure:
             row = database.execute(f"SELECT * FROM ({FAILURES}) WHERE platform=? AND work_id=?",
                                    (platform, work_id)).fetchone()
@@ -190,29 +220,92 @@ def failed_entries():
         """)]
 
 
-def page(success_offset=0, failure_offset=0, limit=24, *, author=None):
+def _legacy_author_name(folder):
+    name, separator, account = Path(folder or "").name.rpartition("（")
+    return name if separator and "）" in account else ""
+
+
+def _search_score(query, *fields):
+    best = 0
+    for value in fields:
+        target = (value or "").casefold()
+        index = target.find(query)
+        if index == 0:
+            return 3
+        if index > 0:
+            best = max(best, 2)
+        elif len(query) > 1:
+            letters = iter(target)
+            if all(character in letters for character in query):
+                best = max(best, 1)
+    return best
+
+
+def page(success_offset=0, failure_offset=0, limit=24, *, author=None, query=""):
     result = {}
+    query = query.strip().casefold()
     with closing(connect()) as database, database:
+        database.create_function("legacy_author_name", 1, _legacy_author_name, deterministic=True)
+        database.create_function("history_score", 3, _search_score, deterministic=True)
         for status, offset in (("success", success_offset), ("failure", failure_offset)):
             source = "history" if status == "success" else f"({FAILURES})"
-            filters = "h.status=?"
-            arguments = (status,)
+            source = f"""(
+                SELECT h.*, w.author_id, COALESCE(NULLIF(p.name, ''), legacy_author_name((
+                    SELECT folder FROM author_folders f
+                    WHERE f.platform=w.platform AND f.author_id=w.author_id
+                    ORDER BY archive_root LIMIT 1
+                )), '') AS author_name
+                FROM {source} h LEFT JOIN work_authors w USING (platform, work_id)
+                LEFT JOIN author_profiles p ON p.platform=w.platform AND p.author_id=w.author_id
+            )"""
+            filters = "h.status=:status"
+            arguments = {"status": status, "offset": offset, "limit": limit, "query": query}
             if author:
-                filters += """
-                    AND EXISTS (SELECT 1 FROM work_authors a
-                      WHERE a.platform=h.platform AND a.work_id=h.work_id
-                        AND a.platform=? AND a.author_id=?)
-                """
-                arguments += tuple(author)
+                filters += " AND h.platform=:platform AND h.author_id=:author_id"
+                arguments["platform"], arguments["author_id"] = author
+            ordering = "updated_at DESC, platform, work_id"
+            score = "0"
+            if query:
+                score = "history_score(:query, h.title, h.author_name)"
+                filters += f" AND {score}>0"
+                ordering = "match_score DESC, " + ordering
             count = database.execute(f"SELECT COUNT(*) FROM {source} h WHERE " + filters, arguments).fetchone()[0]
-            rows = database.execute(f"SELECT platform, work_id, title, status, updated_at, error, folder, quality FROM {source} h WHERE " + filters +
-                                    " ORDER BY updated_at DESC, platform, work_id LIMIT ? OFFSET ?",
-                                    (*arguments, limit, offset)).fetchall()
+            rows = database.execute(f"""
+                SELECT platform, work_id, title, status, updated_at, error, folder, quality, author_name, {score} AS match_score
+                FROM {source} h WHERE {filters} ORDER BY {ordering} LIMIT :limit OFFSET :offset
+            """, arguments).fetchall()
             page_items = [dict(row) for row in rows]
             if status == "success":
                 verify_and_upgrade_history_rows(page_items, database)
             result[status] = {"total": count, "items": page_items, "more": offset + limit < count}
+        if query and not author:
+            result["failure"]["all_total"] = database.execute(f"SELECT COUNT(*) FROM ({FAILURES})").fetchone()[0]
     return result
+
+
+def automatic_page(offset=0, limit=24):
+    with closing(connect()) as database, database:
+        count = database.execute("SELECT COUNT(*) FROM automatic_history").fetchone()[0]
+        rows = database.execute("""
+            SELECT platform, work_id, title, author_name, updated_at, folder, quality, 'success' AS status
+            FROM automatic_history ORDER BY updated_at DESC, platform, work_id LIMIT ? OFFSET ?
+        """, (limit, offset)).fetchall()
+    return {"total": count, "items": [dict(row) for row in rows], "more": offset + limit < count}
+
+
+def author_downloads(root, platform, author_id):
+    """Find completed history for an author's existing folder under this archive root."""
+    with closing(connect()) as database:
+        row = database.execute("""
+            SELECT folder FROM author_folders WHERE archive_root=? AND platform=? AND author_id=?
+        """, (str(root), platform, author_id)).fetchone()
+        if not row:
+            return {}
+        folder = str((root / row["folder"]).resolve())
+        return {row["work_id"]: dict(row) for row in database.execute("""
+            SELECT h.*, j.child_job FROM history h JOIN history_jobs j USING (platform, work_id)
+            WHERE h.platform=? AND h.status='success' AND j.archive_root=? AND h.folder=?
+        """, (platform, str(root), folder))}
 
 
 def link_works(database, platform, author_id, items):
@@ -221,12 +314,23 @@ def link_works(database, platform, author_id, items):
     """, ((platform, str(item["id"]), author_id) for item in items if isinstance(item, dict) and item.get("id")))
 
 
+def _save_author_name(database, platform, creator, *, importing=False):
+    author_id = str(creator["id"])
+    name = str(creator.get("name") or "").strip()
+    if name and name != author_id:
+        conflict = "DO NOTHING" if importing else "DO UPDATE SET name=excluded.name"
+        database.execute(f"""
+            INSERT INTO author_profiles VALUES (?, ?, ?) ON CONFLICT (platform, author_id) {conflict}
+        """, (platform, author_id, name))
+
+
 def bind_author(root, platform, creator, items, proposed_folder):
     author_id = str(creator["id"])
     root_key = str(Path(root).resolve())
     with closing(connect()) as database, database:
         database.execute("BEGIN IMMEDIATE")
         link_works(database, platform, author_id, items)
+        _save_author_name(database, platform, creator)
         current = database.execute("""
             SELECT folder FROM author_folders WHERE platform=? AND author_id=? AND archive_root=?
         """, (platform, author_id, root_key)).fetchone()
@@ -265,9 +369,9 @@ def import_author_links(roots):
             continue
         try:
             with closing(connect()) as database, database:
-                if database.execute("SELECT 1 FROM imported_author_roots WHERE path=?", (str(root),)).fetchone():
+                if database.execute("SELECT 1 FROM indexed_author_roots WHERE path=?", (str(root),)).fetchone():
                     continue
-                for path in (root / "jobs").glob("batch-*/manifest.json"):
+                for path in sorted((root / "jobs").glob("batch-*/manifest.json"), reverse=True):
                     try:
                         manifest = json.loads(path.read_text(encoding="utf-8"))
                         creator = manifest.get("creator") or {}
@@ -275,8 +379,10 @@ def import_author_links(roots):
                         key = str(creator.get("id") or "")
                         if key and platform in PLATFORMS and not creator.get("single_work"):
                             link_works(database, platform, key, (manifest.get("inventory") or {}).get("items") or [])
+                            _save_author_name(database, platform, creator, importing=True)
                     except (OSError, ValueError, TypeError, AttributeError):
                         continue
+                database.execute("INSERT OR IGNORE INTO indexed_author_roots VALUES (?)", (str(root),))
                 database.execute("INSERT OR IGNORE INTO imported_author_roots VALUES (?)", (str(root),))
         except (OSError, sqlite3.Error):
             logging.exception("author history import failed")

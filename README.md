@@ -1,7 +1,42 @@
+# 作品下载助手 / WorksDownloader v2.1.1
+
+| 平台 | 下载 | 系统要求 |
+| --- | --- | --- |
+| Android | [下载 APK](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.1/WorksDownloader-v2.1.1-Android.apk) | Android 10 及以上，64 位（ARM64 或 x86-64） |
+| Windows | [下载便携版 EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.1/WorksDownloader-v2.1.1-Portable.exe) | Windows 10 / 11，64 位 |
+
+**安卓版**支持从分享文案一键提取链接、应用内登录、预览和下载公开作品。可横滑浏览常看作者、检查更新、按作者自动保存原画，并查看和搜索本地历史。已有 2.1.0 或 2.2.0 测试版的用户可直接覆盖安装以保留应用数据。[安卓版使用与构建](./android/使用与构建.md)
+
+**Android** brings share-link import, in-app sign-in, previews, downloads, and favorite creator tracking to 64-bit devices running Android 10 or later. The Android APK and Windows portable EXE are available together in the [v2.1.1 release](https://github.com/imaikemen/worksDownloader/releases/tag/v2.1.1).
+
+## 历次版本更新
+
+| 版本 | 主要更新 |
+| --- | --- |
+| **v2.1.1** | Windows 顶栏增加 GitHub 项目链接。Windows 与 Android 统一显示 v2.1.1，同一 Release 提供 EXE 和 APK。安卓版保留登录同步修复和覆盖安装能力。 |
+| Android 2.2.0 测试版 | 修复预览，加入全屏网页登录、一键粘贴与清除、分享口令解析、常看作者横滑和覆盖安装。后续修订改善抖音和微博的登录态校验。 |
+| **v2.1.0** | 常看作者可勾选检查后自动下载原画，新增「自动获取更新历史」。下载历史支持按作品名和作者输入单字查找。另有安卓版移植测试。 |
+| **v2.0.0** | 改善国内小红书常看作者批量检查的速度与稳定性，发布 Windows 公共版。 |
+| **v1.9.9** | 修正小红书原画质和实况图核验。 |
+| **v1.9.8** | 小红书与 RedNote 登录态按域名独立保存，优化盘点和下载速度。 |
+| **v1.9.7** | 加入暂停续传、作者历史档案、五平台浏览器插件登录与自定义图标。 |
+| **v1.9.6** | 新增哔哩哔哩支持。 |
+| **v1.9.5** | 新增 X（Twitter）支持，改进网络兼容。 |
+| **v1.9.4** | 加入启动免责声明，优化小红书处理速度。 |
+| **v1.9.3** | 加入单字符模糊搜索，改进常看作者分段盘点。 |
+| **v1.9.2** | 微博仅保留作者原创作品，增加作品搜索和日期跳转。 |
+| **v1.9.1** | 增加头像缓存、常看作者置顶与拖拽排序，统一保存路径。 |
+| **v1.9.0** | 新增微博平台支持。 |
+| **v1.8.9** | 改进小红书云端原图核验和常看作者界面。 |
+| **v1.8.8** | 修复核心下载流程和稳定性问题。 |
+| **v1.0.1** | GitHub 首个公开版本，支持抖音、小红书（含 RedNote）和微博。 |
+
+旧版功能和修复细节见 [v1.8.8 至 v2.0.0 更新日志](./CHANGELOG-v1.8.8-v2.0.0.md)和 [GitHub 发布记录](https://github.com/imaikemen/worksDownloader/releases)。
+
 <details>
 <summary><b>📖 点击展开简体中文介绍 (Click to expand Simplified Chinese)</b></summary>
 
-# WorksDownloader v2.0.0（作品鉴赏downloader）
+## Windows 版（作品鉴赏downloader）
 
 面向创作者与个人学习者的 Windows 本地公开作品归档桌面工具，支持 **抖音、小红书（国内版 `xiaohongshu.com` 与海外版 `rednote.com`）、微博、X（Twitter）、哔哩哔哩（B站）** 五个平台的作品盘点、原画质核验保存与本地分类管理。
 
@@ -21,7 +56,7 @@
 
 ---
 
-## v2.0.0 核心亮点与功能
+## Windows 版核心功能
 
 - **五大平台原画质归档（抖音 / 小红书 & RedNote / 微博 / X / B站）**
   - **抖音 / 小红书**：支持作者主页与单作品链接解析、实况图（Live Photo）无损下载；公开内容支持免登录优先尝试。
@@ -51,13 +86,13 @@
 为确保公开透明、可独立验证，本仓库采取以下措施：
 
 1. **完整开源**：全部前后端源码与打包脚本均在本仓库公开，无任何闭源模块或个人隐私数据。
-2. **GitHub Actions 自动构建**：GitHub Releases 发布的 `WorksDownloader-v2.0.0-Setup.exe` 安装包与 `WorksDownloader-v2.0.0-Portable.exe` 便携版均由 GitHub 官方 `windows-latest` 托管环境通过 [`.github/workflows/release.yml`](./.github/workflows/release.yml) 自动构建并生成 `SHA256SUMS.txt` 校验文件。
+2. **发布文件校验**。v2.1.1 Release 附带 Windows EXE 和 Android APK 的 `SHA256SUMS.txt`。
 3. **可本地自行复现与隐私审计**：克隆本仓库后可直接运行 `scripts/privacy_audit.py` 与 `build_exe.bat` 本地构建。
 
 下载后可通过 PowerShell 核对校验值：
 
 ```powershell
-Get-FileHash .\WorksDownloader-v2.0.0-Portable.exe -Algorithm SHA256
+Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
 ```
 
 ---
@@ -84,7 +119,7 @@ python server.py
 .\build_exe.bat
 ```
 
-构建完成后输出位于 `dist\WorksDownloader-v2.0.0-Public.exe`。若本地已安装 Inno Setup 6，可执行 `iscc installer\setup.iss` 生成 `WorksDownloader-v2.0.0-Setup.exe` 安装包。
+构建完成后输出位于 `dist\WorksDownloader-v2.1.1-Portable.exe`。本地安装 Inno Setup 6 后也可运行 `iscc installer\setup.iss` 构建 Windows 安装包。
 
 ### 运行测试与隐私审计
 
@@ -103,7 +138,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 ---
 
-# WorksDownloader v2.0.0
+## WorksDownloader for Windows
 
 A Windows desktop tool for locally archiving public creator works, built for creators and individual learners. It supports cataloging, original-quality verification, and categorized local management for **Douyin, Xiaohongshu (`xiaohongshu.com` & `rednote.com`), Weibo, X (Twitter), and Bilibili**.
 
@@ -123,7 +158,7 @@ Every time the software launches, a mandatory 5-second countdown disclaimer pop-
 
 ---
 
-## What's New & Core Features in v2.0.0
+## Core Windows features
 
 - **Five-Platform Original-Quality Archiving (Douyin / Xiaohongshu & RedNote / Weibo / X / Bilibili)**
   - **Douyin / Xiaohongshu**: Profile & single-post cataloging, Live Photo support, and login-free public attempts.
@@ -148,11 +183,11 @@ Every time the software launches, a mandatory 5-second countdown disclaimer pop-
 Because this is an independent open-source project without a commercial EV code signing certificate, Windows may display a **Windows Defender SmartScreen "Unknown Publisher"** warning the first time you run the installer or portable EXE.
 
 1. **Fully Open Source**: All frontend/backend source code and packaging scripts are publicly available in this repository, with zero personal data (`scripts/privacy_audit.py` verified).
-2. **Automated GitHub Actions Builds**: GitHub Releases builds (`WorksDownloader-v2.0.0-Setup.exe` & `WorksDownloader-v2.0.0-Portable.exe`) are compiled on `windows-latest` via [`.github/workflows/release.yml`](./.github/workflows/release.yml) alongside `SHA256SUMS.txt`.
+2. **Release checksums**. The v2.1.1 release includes `SHA256SUMS.txt` for the Windows EXE and Android APK.
 3. **Reproducible Local Builds**: Clone the repository and run `build_exe.bat` locally.
 
 ```powershell
-Get-FileHash .\WorksDownloader-v2.0.0-Portable.exe -Algorithm SHA256
+Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
 ```
 
 ---
@@ -179,7 +214,7 @@ python server.py
 .\build_exe.bat
 ```
 
-Output will be located at `dist\WorksDownloader-v2.0.0-Public.exe`. If Inno Setup 6 is installed locally, run `iscc installer\setup.iss` to generate `WorksDownloader-v2.0.0-Setup.exe`.
+Output will be located at `dist\WorksDownloader-v2.1.1-Portable.exe`. Run `iscc installer\setup.iss` with Inno Setup 6 to build a Windows installer locally.
 
 ### Running Tests & Privacy Audit
 

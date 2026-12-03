@@ -721,8 +721,10 @@ def scan_favorite_author(platform, url, browser):
     if platform == "xiaohongshu":
         return mod.xiaohongshu_creator_inventory(url, browser, include_profile=False, known_ids=known_ids)
     if platform == "bilibili":
-        jar, _ = _load_bilibili_browser_jar(mod, browser)
+        jar, from_browser = _load_bilibili_browser_jar(mod, browser)
         creator, items, _ = mod.bilibili_creator_inventory(url, cookie_jar=jar, include_profile=False, known_ids=known_ids)
+        if from_browser:
+            _save_favorite_session(mod, platform, jar)
         return creator, items
     budget = app_runtime.current_budget()
     session_key = (platform, browser)
@@ -741,10 +743,23 @@ def scan_favorite_author(platform, url, browser):
     for cookie in cookies or ():
         jar.set_cookie(cookie)
     if platform == "weibo":
-        return mod.weibo_creator_inventory(url, cookie_jar=jar, include_profile=False, known_ids=known_ids)
-    if platform == "x":
-        return mod.x_creator_inventory(url, cookie_jar=jar, include_profile=False, known_ids=known_ids, max_items=mod.X_BATCH_LIMIT)
-    return mod.douyin_creator_inventory(url, cookie_jar=jar, include_profile=False, known_ids=known_ids)
+        result = mod.weibo_creator_inventory(url, cookie_jar=jar, include_profile=False, known_ids=known_ids)
+    elif platform == "x":
+        result = mod.x_creator_inventory(url, cookie_jar=jar, include_profile=False, known_ids=known_ids, max_items=mod.X_BATCH_LIMIT)
+    else:
+        result = mod.douyin_creator_inventory(url, cookie_jar=jar, include_profile=False, known_ids=known_ids)
+    _save_favorite_session(mod, platform, jar)
+    return result
+
+
+def _save_favorite_session(mod, platform, jar):
+    if app_runtime.favorite_download.get() and jar:
+        try:
+            with COOKIE_LOCK:
+                app_runtime.operation_timeout()
+                mod.save_platform_cookies(platform, jar)
+        except OSError:
+            logging.warning("favorite browser session could not be saved platform=%s", platform, exc_info=True)
 
 
 def favorite_work_published_at(platform, item, browser):
@@ -1216,18 +1231,52 @@ def history_retry_groups(entries):
     return list(groups.values()), [entry for entry, _ in unlinked.values()]
 
 
+def _stage_author_batch(platform, creator, items, *, profile_url=None, automatic=False):
+    mod = get_mod()
+    root = get_archive_root(platform)
+    prepare_archive_root(root, platform)
+    result = mod.save_creator_inventory(creator["url"], platform, root, creator, items, [])
+    job_id = result["job_id"]
+    JOB_ROOTS[job_id] = root
+    bind_inventory_author(job_id, root, profile_url=profile_url)
+    if automatic:
+        path = root / "jobs" / job_id / "manifest.json"
+        manifest = mod.read_json_if_valid(path)
+        manifest["automatic_update"] = True
+        mod.write_json(path, manifest)
+    return job_id
+
+
 def stage_history_retry(group):
     if group.get("legacy"):
         return history_retry_job(group["legacy"])
+    return _stage_author_batch(group["platform"], group["creator"], group["items"], profile_url=group["profile_url"])
+
+
+def stage_automatic_download(platform, creator, items):
     mod = get_mod()
-    platform, creator = group["platform"], group["creator"]
     root = get_archive_root(platform)
-    prepare_archive_root(root, platform)
-    result = mod.save_creator_inventory(creator["url"], platform, root, creator, group["items"], [])
-    job_id = result["job_id"]
-    JOB_ROOTS[job_id] = root
-    bind_inventory_author(job_id, root, profile_url=group["profile_url"])
-    return job_id
+    archived = download_history.author_downloads(root, platform, str(creator["id"]))
+    already_downloaded = set()
+    remaining = []
+    for item in items:
+        work_id = str(item["id"])
+        entry = archived.get(work_id) or {}
+        child_job = entry.get("child_job", "")
+        if mod.JOB_ID_RE.fullmatch(child_job):
+            child = mod.read_json_if_valid(root / "jobs" / child_job / "manifest.json") or {}
+            if (child.get("status") == "completed" and not child.get("media_ids")
+                    and not child.get("non_highest")
+                    and child.get("image_quality") not in {"api_fallback", "preview_fallback", "full_size_render"}
+                    and mod._child_output_files_exist(root, child, item)):
+                already_downloaded.add(work_id)
+                continue
+        remaining.append({key: value for key, value in item.items()
+                          if key not in {"child_job_id", "media_ids", "guest_only"}})
+    if not remaining:
+        return None, [], already_downloaded
+    job_id = _stage_author_batch(platform, creator, remaining, profile_url=creator["url"], automatic=True)
+    return job_id, [str(item["id"]) for item in remaining], already_downloaded
 
 
 def retry_batch_entries(job_id, ids):

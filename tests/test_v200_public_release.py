@@ -18,7 +18,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 class V200PublicReleaseTests(unittest.TestCase):
     def test_app_branding_isolation_and_version(self):
         self.assertEqual(app_runtime.APP_NAME, "作品鉴赏downloader")
-        self.assertEqual(app_runtime.VERSION, "2.0.0")
+        self.assertEqual(app_runtime.VERSION, "2.1.1")
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORKS_ASSISTANT_DATA", None)
             default_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "WorksAppreciationDownloader"
@@ -28,8 +28,9 @@ class V200PublicReleaseTests(unittest.TestCase):
             with patch.dict(os.environ, {"WORKS_ASSISTANT_DATA": td}, clear=False):
                 self.assertEqual(CORE.local_data_root(), Path(td))
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn("<title>作品下载助手 v2.0.0</title>", html)
-        self.assertIn("<h1>作品下载助手 v2.0.0</h1>", html)
+        self.assertIn("<title>作品下载助手 v2.1.1</title>", html)
+        self.assertIn("<h1>作品下载助手 v2.1.1</h1>", html)
+        self.assertIn('href="https://github.com/imaikemen/worksdownloader" target="_blank"', html)
         self.assertIn('id="archive-root"', html)
         self.assertIn('id="ext-sync-dialog"', html)
         self.assertTrue((PROJECT / "app_icon.ico").is_file())
@@ -37,6 +38,18 @@ class V200PublicReleaseTests(unittest.TestCase):
         self.assertTrue((PROJECT / "browser-extension" / "manifest.json").is_file())
         self.assertTrue((PROJECT / "browser-extension" / "popup.html").is_file())
         self.assertTrue((PROJECT / "browser-extension" / "popup.js").is_file())
+
+    def test_personal_upgrade_reuses_existing_data(self):
+        with tempfile.TemporaryDirectory() as td:
+            personal = Path(td) / "WorksDownloader"
+            public = Path(td) / "WorksAppreciationDownloader"
+            personal.mkdir()
+            (personal / "favorite-authors.json").write_text("{}", encoding="utf-8")
+            with patch.dict(os.environ, {"LOCALAPPDATA": td}, clear=False):
+                self.assertEqual(app_runtime.windows_data_dir(), personal)
+                public.mkdir()
+                (public / "settings.json").write_text("{}", encoding="utf-8")
+                self.assertEqual(app_runtime.windows_data_dir(), public)
 
     def test_five_platforms_enabled_and_clean_core_layout(self):
         expected_platforms = {"douyin", "xiaohongshu", "weibo", "x", "bilibili"}

@@ -135,7 +135,7 @@ async function discoverApp(extraPort = null) {
     if (found) {
       activePort = found.port;
       document.getElementById("custom-port").value = String(found.port);
-      setConnBadge(`已连接 v${found.version || "2.0.0"}`, "ok");
+      setConnBadge(`已连接 v${found.version || "2.1.1"}`, "ok");
       return true;
     }
   }
@@ -221,7 +221,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-reconnect").addEventListener("click", async () => {
     const ok = await discoverApp(document.getElementById("custom-port").value);
     if (ok) setStatus(`已重新连接到桌面端（端口 ${activePort}）`, "ok");
-    else setStatus("未检测到桌面端，请确认已打开 WorksDownloader v2.0.0。", "err");
+    else setStatus("未检测到桌面端，请确认已打开 WorksDownloader v2.1.1。", "err");
   });
   document.getElementById("btn-use-port").addEventListener("click", async () => {
     const val = document.getElementById("custom-port").value.trim();

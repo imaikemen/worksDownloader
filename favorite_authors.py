@@ -47,9 +47,13 @@ def _timestamp(value):
         return None
 
 
-def _summary(baseline_ids, items, read_published=None):
+def _new_items(baseline_ids, items):
     known = set(baseline_ids)
-    new = {str(row["id"]): row for row in items if row.get("id") and str(row["id"]) not in known}
+    return {str(row["id"]): row for row in items if row.get("id") and str(row["id"]) not in known}
+
+
+def _summary(baseline_ids, items, read_published=None):
+    new = _new_items(baseline_ids, items)
     dates = [_timestamp(item.get("published_at")) for item in new.values()]
     missing = [index for index, value in enumerate(dates) if value is None]
     if read_published and len(missing) <= 2:
@@ -140,6 +144,9 @@ def _advance(records, key, platform, creator, inventory, job_id):
     updated = _profile(platform, creator, previous)
     updated["note"] = previous.get("note", "")
     updated["pinned"] = bool(previous.get("pinned", False))
+    updated["auto_download"] = previous.get("auto_download") is True
+    if updated["auto_download"] and previous.get("auto_pending"):
+        updated["auto_pending"] = previous["auto_pending"]
     if "order" in previous and isinstance(previous.get("order"), (int, float)) and not isinstance(previous.get("order"), bool):
         updated["order"] = previous["order"]
     elif key not in records:
@@ -205,6 +212,43 @@ def set_note(key, note):
         if key not in records:
             raise ValueError("该作者已从常看列表移除。")
         records[key]["note"] = note.strip()
+        app_runtime.atomic_json(_path(), records)
+
+
+def set_auto_download(key, enabled):
+    if not isinstance(enabled, bool):
+        raise ValueError("自动下载选项无效。")
+    with LOCK:
+        records = _read()
+        if key not in records:
+            raise ValueError("该作者已从常看列表移除。")
+        records[key]["auto_download"] = enabled
+        if not enabled:
+            records[key].pop("auto_pending", None)
+        app_runtime.atomic_json(_path(), records)
+
+
+def automatic_batch(key):
+    with LOCK:
+        entry = _read().get(key)
+        if not entry or entry.get("auto_download") is not True or not entry.get("auto_pending"):
+            return None
+        creator = {field: entry[field] for field in ("id", "name", "account", "url", "browser", "avatar") if field in entry}
+        return entry["platform"], creator, list(entry["auto_pending"].values())
+
+
+def finish_automatic(key, ids):
+    with LOCK:
+        records = _read()
+        entry = records.get(key)
+        pending = (entry or {}).get("auto_pending") or {}
+        if not pending.keys() & ids:
+            return
+        remaining = {work_id: item for work_id, item in pending.items() if work_id not in ids}
+        if remaining:
+            entry["auto_pending"] = remaining
+        else:
+            entry.pop("auto_pending")
         app_runtime.atomic_json(_path(), records)
 
 
@@ -294,6 +338,7 @@ def view():
                 {
                     **{field: row.get(field, "") for field in fields},
                     "pinned": bool(row.get("pinned", False)),
+                    "auto_download": row.get("auto_download") is True,
                     "history_count": len(row.get("history") or []) or 1,
                 }
                 for row in values
@@ -302,7 +347,7 @@ def view():
         }
 
 
-def start(scan, read_published, browser=None):
+def start(scan, read_published, browser=None, *, on_updates=None):
     global checking
     with LOCK:
         if checking:
@@ -312,14 +357,17 @@ def start(scan, read_published, browser=None):
             return
         checking = True
         budget = app_runtime.TimeBudget(app_runtime.CHECK_SECONDS)
-        threading.Thread(target=_check_all, args=(records, scan, read_published, browser, budget), daemon=True).start()
+        threading.Thread(target=_check_all, args=(records, scan, read_published, browser, budget, on_updates), daemon=True).start()
 
 
 def _scan_one(previous, scan, read_published, browser, budget):
-    token = app_runtime.favorite_baseline.set(previous.get("baseline_ids", ()))
+    pending = previous.get("auto_pending") or {}
+    token = app_runtime.favorite_baseline.set(tuple(work_id for work_id in previous.get("baseline_ids", ()) if work_id not in pending))
+    download_token = app_runtime.favorite_download.set(previous.get("auto_download") is True)
     try:
         return _scan_profile(previous, scan, read_published, browser, budget)
     finally:
+        app_runtime.favorite_download.reset(download_token)
         app_runtime.favorite_baseline.reset(token)
 
 
@@ -349,8 +397,15 @@ def _scan_profile(previous, scan, read_published, browser, budget):
         if creator.get("name") == creator["id"]:
             creator = {**creator, "name": previous.get("name")}
         creator = {**creator, "browser": selected_browser}
-        return {**_profile(previous["platform"], creator, previous),
-                **_summary(previous["baseline_ids"], items, read_date), "error": ""}
+        result = {**_profile(previous["platform"], creator, previous),
+                  **_summary(previous["baseline_ids"], items, read_date), "error": ""}
+        if previous.get("auto_download") is True:
+            known = set(previous["baseline_ids"]) - (previous.get("auto_pending") or {}).keys()
+            result["_automatic_items"] = {
+                work_id: item for item in items
+                if (work_id := str(item.get("id") or "")) and item.get("url") and work_id not in known
+            }
+        return result
     except Exception as exc:
         code = getattr(exc, "code", type(exc).__name__)
         logging.warning("favorite author check failed platform=%s code=%s", previous["platform"], code)
@@ -363,7 +418,8 @@ def _scan_profile(previous, scan, read_published, browser, budget):
 
 def _commit_checks(results):
     if not results:
-        return
+        return []
+    automatic_keys = []
     with LOCK:
         current = _read()
         changed = False
@@ -372,15 +428,25 @@ def _commit_checks(results):
             if entry and entry["job_id"] == previous["job_id"]:
                 now_ts = datetime.now(timezone.utc).isoformat()
                 if not result.get("error"):
+                    result = result.copy()
+                    automatic_items = result.pop("_automatic_items", None)
+                    if automatic_items is not None and entry.get("auto_download") is True:
+                        pending = entry.get("auto_pending") or {}
+                        known = set(entry["baseline_ids"]) - pending.keys()
+                        pending.update((work_id, item) for work_id, item in automatic_items.items() if work_id not in known)
+                        if pending:
+                            entry["auto_pending"] = pending
+                            automatic_keys.append(previous["key"])
                     merged_profile = {**entry, **result}
                     result = {**result, "history": _merge_history(entry, merged_profile, now_ts)}
                 entry.update(result, checked_at=now_ts)
                 changed = True
         if changed:
             app_runtime.atomic_json(_path(), current)
+    return automatic_keys
 
 
-def _check_all(records, scan, read_published, browser, budget=None):
+def _check_all(records, scan, read_published, browser, budget=None, on_updates=None):
     global checking
     budget = budget or app_runtime.TimeBudget(app_runtime.CHECK_SECONDS)
     overall_deadline = time.monotonic() + max(budget.seconds, min(1800.0, budget.seconds * max(1, len(records))))
@@ -420,7 +486,9 @@ def _check_all(records, scan, read_published, browser, budget=None):
                 checked.append((previous, result))
                 if budget.remaining() and time.monotonic() < overall_deadline:
                     submit_next()
-            _commit_checks(checked)
+            automatic_keys = _commit_checks(checked)
+            if automatic_keys and on_updates:
+                on_updates(automatic_keys)
         _commit_checks([(previous, {"error": CHECK_TIMEOUT}) for previous in (*pending.values(), *waiting)])
     finally:
         for future in pending:
