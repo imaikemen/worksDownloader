@@ -105,10 +105,12 @@ jobs:
           cp -R "$APP_PATH" "$STAGE/Payload/WorksDownloader.app"
 
           # Verify critical runtime files inside Payload/WorksDownloader.app
-          test -f "$STAGE/Payload/WorksDownloader.app/works-core.zip"
-          test -f "$STAGE/Payload/WorksDownloader.app/app/works_ios.py"
-          test -d "$STAGE/Payload/WorksDownloader.app/python/lib/python3.13"
-          test -d "$STAGE/Payload/WorksDownloader.app/Frameworks/Python.framework"
+          echo "=== Bundle top-level contents ==="
+          ls -la "$STAGE/Payload/WorksDownloader.app"
+          test -f "$STAGE/Payload/WorksDownloader.app/works-core.zip" || { echo "ERROR: Missing works-core.zip"; exit 1; }
+          test -f "$STAGE/Payload/WorksDownloader.app/app/works_ios.py" || { echo "ERROR: Missing app/works_ios.py"; exit 1; }
+          test -d "$STAGE/Payload/WorksDownloader.app/python/lib/python3.13" || { echo "ERROR: Missing python/lib/python3.13"; ls -la "$STAGE/Payload/WorksDownloader.app/python" || true; exit 1; }
+          test -d "$STAGE/Payload/WorksDownloader.app/Frameworks/Python.framework" || { echo "ERROR: Missing Frameworks/Python.framework"; ls -la "$STAGE/Payload/WorksDownloader.app/Frameworks" || true; exit 1; }
 
           # Verify all 3 exported C symbols exist for Python ctypes.CDLL(None)
           SYMBOLS=$(nm -gU "$STAGE/Payload/WorksDownloader.app/WorksDownloader")
@@ -117,11 +119,12 @@ jobs:
           done
 
           IPA_NAME="WorksDownloader-v${VERSION}-iOS-Unsigned.ipa"
-          mkdir -p dist-ios
-          (cd "$STAGE" && zip -qry "../../dist-ios/${IPA_NAME}" Payload)
-          (cd dist-ios && shasum -a 256 "${IPA_NAME}" > SHA256SUMS-iOS.txt)
-          ls -lh dist-ios/
-          cat dist-ios/SHA256SUMS-iOS.txt
+          DIST_DIR="$PWD/dist-ios"
+          mkdir -p "$DIST_DIR"
+          (cd "$STAGE" && zip -qry "${DIST_DIR}/${IPA_NAME}" Payload)
+          (cd "$DIST_DIR" && shasum -a 256 "${IPA_NAME}" > SHA256SUMS-iOS.txt)
+          ls -lh "$DIST_DIR/"
+          cat "$DIST_DIR/SHA256SUMS-iOS.txt"
 
       - name: Upload unsigned iOS IPA artifact
         uses: actions/upload-artifact@v4
