@@ -1,0 +1,133 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, ios-port ]
+    paths:
+      - 'ios/**'
+      - 'core/**'
+      - 'engine.py'
+      - 'server.py'
+      - 'app_runtime.py'
+      - 'download_history.py'
+      - 'favorite_authors.py'
+      - 'quality_verification.py'
+      - 'android/core/index.html'
+      - '.github/workflows/ios-ipa.yml'
+
+jobs:
+  verify-python-ios-layer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Run privacy audit
+        run: python scripts/privacy_audit.py
+
+      - name: Run Phase 1 & Phase 2 zero-subprocess iOS tests (without Pillow / Node / FFmpeg)
+        run: python -m unittest tests/test_redbook_native.py tests/test_ios_phase2.py tests/test_v200.py -v
+
+  build-unsigned-ipa:
+    needs: verify-python-ios-layer
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache iOS native downloads (Python.xcframework + CA bundle)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/.native/downloads
+            ios/.native/certs
+          key: ios-native-py313-b18-ca20261203
+
+      - name: Prepare verified iOS Python runtime and CA bundle
+        run: python3 ios/prepare_native.py
+
+      - name: Prepare AppIcon 1024x1024 PNG
+        run: |
+          mkdir -p ios/Resources/Assets.xcassets/AppIcon.appiconset
+          sips -s format png -z 1024 1024 app_icon.png --out ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Build embedded works-core.zip
+        run: python3 ios/build_core_bundle.py --require-cacert
+
+      - name: Generate Xcode project via XcodeGen
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Release .app for iPhone (arm64)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project WorksDownloader.xcodeproj \
+            -scheme WorksDownloader \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned .ipa and SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import app_runtime; print(app_runtime.VERSION)")
+          APP_PATH="ios/build/DerivedData/Build/Products/Release-iphoneos/WorksDownloader.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built app not found at $APP_PATH"
+            exit 1
+          fi
+          STAGE="ios/build/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/WorksDownloader.app"
+
+          # Verify critical runtime files inside Payload/WorksDownloader.app
+          test -f "$STAGE/Payload/WorksDownloader.app/works-core.zip"
+          test -f "$STAGE/Payload/WorksDownloader.app/app/works_ios.py"
+          test -d "$STAGE/Payload/WorksDownloader.app/python/lib/python3.13"
+          test -d "$STAGE/Payload/WorksDownloader.app/Frameworks/Python.framework"
+
+          # Verify all 3 exported C symbols exist for Python ctypes.CDLL(None)
+          SYMBOLS=$(nm -gU "$STAGE/Payload/WorksDownloader.app/WorksDownloader")
+          for sym in works_ios_bridge_call works_ios_media_call works_ios_free_str; do
+            echo "$SYMBOLS" | grep -q "$sym" || { echo "ERROR: Missing exported symbol $sym"; exit 1; }
+          done
+
+          IPA_NAME="WorksDownloader-v${VERSION}-iOS-Unsigned.ipa"
+          mkdir -p dist-ios
+          (cd "$STAGE" && zip -qry "../../dist-ios/${IPA_NAME}" Payload)
+          (cd dist-ios && shasum -a 256 "${IPA_NAME}" > SHA256SUMS-iOS.txt)
+          ls -lh dist-ios/
+          cat dist-ios/SHA256SUMS-iOS.txt
+
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorksDownloader-iOS-Unsigned-IPA
+          path: |
+            dist-ios/*.ipa
+            dist-ios/SHA256SUMS-iOS.txt
+          retention-days: 30

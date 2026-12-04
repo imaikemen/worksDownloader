@@ -43,6 +43,15 @@ MUTATION_LOCK = threading.RLock()
 INVENTORY_TIMEOUT = "盘点超时（60 秒）。请重新盘点或更换网络。"
 DOWNLOAD_TIMEOUT = "下载超时（60 秒无进展）。已保留任务，请更换网络或继续上次任务。"
 
+
+def _mobile_runtime():
+    """Return active mobile host module (works_ios or works_mobile) when running embedded."""
+    if os.environ.get("WORKS_IOS") == "1":
+        return sys.modules.get("works_ios")
+    if os.environ.get("WORKS_ANDROID") == "1":
+        return sys.modules.get("works_mobile")
+    return None
+
 HERE = Path(__file__).resolve().parent
 INDEX = HERE / "index.html"
 
@@ -396,6 +405,9 @@ class DownloadRunner:
                         download_history.save(unsaved, author=disk.get("author"), track_attempts=True,
                                               automatic_author=self.automatic_author)
                         saved_history.update(unsaved)
+                        mobile = _mobile_runtime()
+                        if mobile is not None and hasattr(mobile, "publish_history"):
+                            mobile.publish_history(unsaved)
                         if self.automatic_key:
                             favorite_authors.finish_automatic(self.automatic_key, {row[1] for row in unsaved if row[3] == "success"})
                     except (OSError, download_history.sqlite3.Error):
@@ -738,16 +750,10 @@ class Handler(BaseHTTPRequestHandler):
             entry = download_history.entry(platform, work_id, automatic=qs.get("automatic") == ["1"])
             if entry:
                 try:
-                    from io import BytesIO
-                    from PIL import Image, ImageOps
                     preview = engine.history_preview(entry)
                     if preview:
-                        thumb = BytesIO()
-                        with Image.open(preview) as image:
-                            image = ImageOps.exif_transpose(image)
-                            image.thumbnail((192, 192))
-                            image.convert("RGB").save(thumb, "JPEG", quality=84)
-                        return self._send_file_bytes(thumb.getvalue(), "image/jpeg", cache=True)
+                        thumb_bytes = engine._get_media_ops().thumbnail_bytes(preview, max_size=(192, 192), quality=84)
+                        return self._send_file_bytes(thumb_bytes, "image/jpeg", cache=True)
                 except (OSError, ValueError):
                     pass
             return self._send_file_bytes(_placeholder_svg("placeholder", "预览暂无"), "image/svg+xml")
@@ -1163,7 +1169,10 @@ class Handler(BaseHTTPRequestHandler):
             target = engine.history_local_path(entry, root, child)
             if not target:
                 return self._send_json({"ok": False, "error": "找不到这件作品的本地文件或目录。"}, 404)
-            if os.name == "nt" and target.is_file():
+            mobile = _mobile_runtime()
+            if mobile is not None:
+                mobile.bridge().openArchive(str(target))
+            elif os.name == "nt" and target.is_file():
                 explorer = Path(os.environ.get("WINDIR", r"C:\Windows")) / "explorer.exe"
                 subprocess.Popen([str(explorer), "/select,", str(target)])
             else:
@@ -1208,7 +1217,16 @@ class Handler(BaseHTTPRequestHandler):
             if platform not in engine.COOKIE_PLATFORMS:
                 return self._send_json({"ok": False, "error": "当前版本支持抖音、小红书、RedNote、微博、X 与 B站。"}, 400)
             try:
-                info = open_builtin_login_window(platform, site=site)
+                mobile = _mobile_runtime()
+                if mobile is not None:
+                    info = mobile.open_login(
+                        platform,
+                        site,
+                        _BUILTIN_LOGIN_TARGETS,
+                        browser=data.get("browser") is True,
+                    )
+                else:
+                    info = open_builtin_login_window(platform, site=site)
             except Exception as exc:  # noqa: BLE001
                 return self._send_json({"ok": False, "error": str(exc)}, 422)
             return self._send_json({"ok": True, **info})
@@ -1306,7 +1324,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"ok": False, "error": "路径不在下载根目录下"}, 400)
                 if not p.is_dir():
                     return self._send_json({"ok": False, "error": "目录不存在"}, 404)
-                if os.name == "nt":
+                mobile = _mobile_runtime()
+                if mobile is not None:
+                    mobile.bridge().openArchive(str(p))
+                elif os.name == "nt":
                     os.startfile(str(p))  # type: ignore[attr-defined]
                 elif sys.platform == "darwin":
                     subprocess.run(["open", str(p)], check=False)
@@ -1317,7 +1338,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(exc)}, 500)
 
         if path == "/api/exit":
-            request_app_exit()
+            mobile = _mobile_runtime()
+            if mobile is not None:
+                mobile.bridge().finishScreen()
+            else:
+                request_app_exit()
             return self._send_json({"ok": True, "exiting": True})
 
         return self._send_json({"ok": False, "error": "not found"}, 404)

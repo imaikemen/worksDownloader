@@ -1,0 +1,11 @@
+.native/
+Support/
+generated/
+build/
+Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+*.xcodeproj/
+*.xcworkspace/
+*.ipa
+DerivedData/
+__pycache__/
+*.pyc

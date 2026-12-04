@@ -10,6 +10,7 @@ import hashlib
 import html
 import http.cookiejar
 import http.client
+import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import ipaddress
@@ -1462,11 +1463,8 @@ def valid_media_file(path: Path, role: str) -> bool:
             if key in _MEDIA_VALIDITY:
                 return _MEDIA_VALIDITY[key]
         if role == "image":
-            from PIL import Image
-            with Image.open(path) as img:
-                img.verify()
-            with Image.open(path) as img:
-                img.load()
+            if not _get_media_ops().validate_image_file(path):
+                return False
         else:
             ensure_video_readable(path)
         with _MEDIA_VALIDITY_LOCK:
@@ -3488,6 +3486,8 @@ def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, u
         legacy_jar = platform_cookie_jar("xiaohongshu")
         if legacy_jar.is_file():
             cookie_jar = legacy_jar
+    media_ops = _get_media_ops()
+    native_media = media_ops.is_native_media_active()
     options = {
         "cachedir": False,
         "continuedl": True,
@@ -3497,7 +3497,6 @@ def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, u
         "format_sort_force": True,
         "format": "bestvideo[ext=mp4][height>=720]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio/best[ext=mp4]/best",
         "fragment_retries": 3,
-        "ffmpeg_location": require_executable("WECHAT_FFMPEG", "ffmpeg"),
         "merge_output_format": "mp4",
         "logger": SilentCookieLogger(),
         "noplaylist": True,
@@ -3509,6 +3508,12 @@ def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, u
         "socket_timeout": 30,
         "no_warnings": True,
     }
+    if native_media:
+        options["hls_prefer_native"] = True
+        options["fixup"] = "detect_or_warn"
+        media_ops.install_inprocess_ytdlp_hooks()
+    else:
+        options["ffmpeg_location"] = require_executable("WECHAT_FFMPEG", "ffmpeg")
     if use_cookies and cookie_jar.is_file():
         options["cookiefile"] = str(cookie_jar)
     try:
@@ -3650,6 +3655,12 @@ def _mark_media_valid(video: Path) -> None:
 def ensure_video_readable(video: Path) -> None:
     if _is_media_valid_cached(video):
         return
+    native = _get_media_ops().probe_video_native(video)
+    if native is not None:
+        if not native.get("readable"):
+            raise ArchiveError("invalid_video", "下载结果不是可读取的视频。", 69)
+        _mark_media_valid(video)
+        return
     ffprobe = sibling_executable(require_executable("WECHAT_FFMPEG", "ffmpeg"), "ffprobe")
     result = run_background_process(
         [
@@ -3692,6 +3703,19 @@ def video_rank(quality):
 
 
 def probe_video_file(video):
+    native = _get_media_ops().probe_video_native(video)
+    if native is not None:
+        if not native.get("readable") or not native.get("width") or not native.get("height"):
+            raise ArchiveError("invalid_video", "视频文件无法确认实际画质。", 69)
+        _mark_media_valid(video)
+        return {
+            "width": positive_number(native.get("width")),
+            "height": positive_number(native.get("height")),
+            "codec": native.get("codec"),
+            "fps": float(native.get("fps") or 0.0),
+            "bitrate": positive_number(native.get("bitrate")),
+            "bytes": positive_number(native.get("bytes")) or video.stat().st_size,
+        }
     ffprobe = sibling_executable(require_executable("WECHAT_FFMPEG", "ffmpeg"), "ffprobe")
     result = run_background_process(
         [ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "v:0",
@@ -3947,12 +3971,14 @@ def finalize_video_content(
         cover.unlink(missing_ok=True)
     if not cover.is_file():
         try:
-            ffmpeg = require_executable("WECHAT_FFMPEG", "ffmpeg")
-            run_background_process(
-                [ffmpeg, "-y", "-ss", "00:00:00.500", "-i", str(video),
-                 "-frames:v", "1", "-q:v", "2", str(cover)],
-                capture_output=True, timeout=20,
-            )
+            native_cover = _get_media_ops().extract_video_cover_native(video, cover, at_seconds=0.5)
+            if native_cover is None:
+                ffmpeg = require_executable("WECHAT_FFMPEG", "ffmpeg")
+                run_background_process(
+                    [ffmpeg, "-y", "-ss", "00:00:00.500", "-i", str(video),
+                     "-frames:v", "1", "-q:v", "2", str(cover)],
+                    capture_output=True, timeout=20,
+                )
         except Exception:
             pass
     if cover.is_file() and cover.stat().st_size > 500:
@@ -4030,13 +4056,7 @@ def positive_number(value):
 
 
 def image_size(source):
-    from PIL import Image
-    if isinstance(source, bytes):
-        source = BytesIO(source)
-    with Image.open(source) as image:
-        size = image.size
-        image.load()
-    return size
+    return _get_media_ops().image_size(source)
 
 
 def matches_dimensions(size, expected):
@@ -5507,7 +5527,105 @@ def prepare_runtime(group):
     return None
 
 
+_REDBOOK_NATIVE_MOD = None
+_REDBOOK_NATIVE_LOCK = threading.Lock()
+_MEDIA_OPS_MOD = None
+_MEDIA_OPS_LOCK = threading.Lock()
+
+
+def _get_media_ops():
+    global _MEDIA_OPS_MOD
+    with _MEDIA_OPS_LOCK:
+        if _MEDIA_OPS_MOD is not None:
+            return _MEDIA_OPS_MOD
+        for mod_name in ("core.media_ops", "media_ops"):
+            existing = sys.modules.get(mod_name)
+            if existing is not None:
+                _MEDIA_OPS_MOD = existing
+                return existing
+        try:
+            from core import media_ops as mod  # type: ignore[import-not-found]
+            _MEDIA_OPS_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        try:
+            import media_ops as mod  # type: ignore[import-not-found]
+            _MEDIA_OPS_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        sibling = Path(__file__).resolve().parent / "media_ops.py"
+        if sibling.is_file():
+            spec = importlib.util.spec_from_file_location("media_ops", str(sibling))
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = mod
+                try:
+                    spec.loader.exec_module(mod)
+                except Exception:
+                    sys.modules.pop(spec.name, None)
+                    raise
+                _MEDIA_OPS_MOD = mod
+                return mod
+        raise ArchiveError("media_ops_missing", "未找到媒体适配模块 media_ops.py。", 69)
+
+
+def _use_native_redbook() -> bool:
+    flag = os.environ.get("WECHAT_REDBOOK_NATIVE", "").strip().lower()
+    if flag in {"1", "true", "yes"}:
+        return True
+    if flag in {"0", "false", "no"}:
+        return False
+    return os.environ.get("WORKS_IOS", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _get_native_redbook():
+    global _REDBOOK_NATIVE_MOD
+    with _REDBOOK_NATIVE_LOCK:
+        if _REDBOOK_NATIVE_MOD is not None:
+            return _REDBOOK_NATIVE_MOD
+        for mod_name in ("core.redbook_native", "redbook_native"):
+            existing = sys.modules.get(mod_name)
+            if existing is not None:
+                _REDBOOK_NATIVE_MOD = existing
+                return existing
+        try:
+            from core import redbook_native as mod  # type: ignore[import-not-found]
+            _REDBOOK_NATIVE_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        try:
+            import redbook_native as mod  # type: ignore[import-not-found]
+            _REDBOOK_NATIVE_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        sibling = Path(__file__).resolve().parent / "redbook_native.py"
+        if sibling.is_file():
+            spec = importlib.util.spec_from_file_location("redbook_native", str(sibling))
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = mod
+                try:
+                    spec.loader.exec_module(mod)
+                except Exception:
+                    sys.modules.pop(spec.name, None)
+                    raise
+                _REDBOOK_NATIVE_MOD = mod
+                return mod
+        raise ArchiveError(
+            "xiaohongshu_full_backend_missing",
+            "未找到纯 Python 小红书后端 redbook_native.py。",
+            69,
+        )
+
+
 def _redbook_command() -> list[str]:
+    if _use_native_redbook():
+        _get_native_redbook()
+        return ["native:redbook"]
     prepare_runtime("node")
     configured = os.environ.get("WECHAT_REDBOOK_CLI", "").strip()
     candidates = [configured] if configured else []
@@ -5650,6 +5768,10 @@ def invalidate_redbook_cache():
     with _REDBOOK_NOTE_CACHE_LOCK:
         _REDBOOK_NOTE_CACHE.clear()
         _REDBOOK_NOTE_TIMES.clear()
+    with _REDBOOK_NATIVE_LOCK:
+        native_mod = _REDBOOK_NATIVE_MOD
+    if native_mod is not None:
+        native_mod.get_default_backend().clear_cache()
 
 
 def _extract_saved_xhs_cookies_for_backend(backend: str) -> dict[str, str]:
@@ -6064,6 +6186,35 @@ def _redbook_read_note(url: str, browser: str | None = None) -> dict:
                 _REDBOOK_NOTE_CACHE[cache_key] = page_note
                 _REDBOOK_NOTE_TIMES[cache_key] = time.monotonic()
             return page_note
+
+    if _use_native_redbook():
+        cookie_dict = _load_xhs_domain_cookies(browser, backend)
+        cookie_file = None if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else _resolve_xhs_cookie_file(browser, backend)
+        if not (cookie_dict.get("a1") and cookie_dict.get("web_session")) and cookie_file is None:
+            raise _redbook_missing_cookie_error(backend)
+        resp = _get_native_redbook().get_default_backend().read_note(
+            {
+                "url": normalized,
+                "platform": backend,
+                "cookies": cookie_dict if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else None,
+                "cookieFile": str(cookie_file) if cookie_file else "",
+                "api": True,
+            },
+            timeout=float(operation_wait(35) or 35),
+        )
+        if resp.get("ok") and isinstance(resp.get("note"), dict):
+            payload = resp["note"]
+            if payload.get("note_id") or payload.get("noteId") or payload.get("id"):
+                with _REDBOOK_NOTE_CACHE_LOCK:
+                    _REDBOOK_NOTE_CACHE[cache_key] = payload
+                    _REDBOOK_NOTE_TIMES[cache_key] = time.monotonic()
+                return payload
+            raise ArchiveError("xiaohongshu_detail_invalid", "小红书详情接口返回的数据缺少作品标识。", 69)
+        _raise_if_redbook_daemon_auth_error(resp, backend)
+        err_msg = str(resp.get("error") or "")
+        if re.search(r"(?i)fetch failed|timeout|timed out|connection|reset", err_msg):
+            raise ArchiveError("xiaohongshu_detail_network", "小红书作品详情网络请求失败或超时。", 69)
+        raise ArchiveError("xiaohongshu_detail_failed", "小红书详情接口读取失败，请使用可打开的作品分享链接重试。", 69)
 
     cookie_file = _resolve_xhs_cookie_file(browser, backend)
     if browser in {"builtin", "edge"} and cookie_file is None:
@@ -6623,6 +6774,59 @@ def _xiaohongshu_full_inventory_inner(
         fast = _xiaohongshu_profile_html_inventory(url, browser, backend, known_ids=known_ids, require_overlap=True)
         if fast is not None:
             return fast
+    if _use_native_redbook():
+        cookie_dict = _load_xhs_domain_cookies(browser, backend)
+        cookie_file = None if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else _resolve_xhs_cookie_file(browser, backend)
+        if not (cookie_dict.get("a1") and cookie_dict.get("web_session")) and cookie_file is None:
+            raise _redbook_missing_cookie_error(backend)
+        if known_ids:
+            remaining_budget = operation_wait(55)
+            max_duration_ms = max(5000, int(((remaining_budget if remaining_budget is not None else 55.0) - 3.5) * 1000))
+            timeout = float(remaining_budget if remaining_budget is not None else 55.0)
+        else:
+            remaining_budget = operation_wait(1800)
+            max_duration_ms = (
+                max(6000, int((remaining_budget - 4.0) * 1000))
+                if remaining_budget is not None and remaining_budget < 120
+                else 0
+            )
+            timeout = float(remaining_budget if remaining_budget is not None else (120.0 if target_ids else 1800.0))
+        resp = _get_native_redbook().get_default_backend().user_posts(
+            {
+                "url": url,
+                "platform": backend,
+                "cookies": cookie_dict if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else None,
+                "cookieFile": str(cookie_file) if cookie_file else "",
+                "targetIds": sorted(target_ids) if target_ids else [],
+                "knownIds": [str(item) for item in known_ids if item],
+                "withProfile": bool(include_profile and not target_ids),
+                "delayMs": 250 if known_ids else 220,
+                "maxDurationMs": max_duration_ms,
+            },
+            timeout=max(5.0, timeout),
+        )
+        if resp.get("ok") and isinstance(resp.get("data"), dict):
+            return _xiaohongshu_payload_to_inventory(
+                resp["data"],
+                url,
+                backend,
+                browser,
+                known_ids=known_ids,
+                backend_tag="redbook-native",
+            )
+        _raise_if_redbook_daemon_auth_error(resp, backend)
+        logging.warning(
+            "xhs native user-posts error platform=%s code=%s status=%s detail=%s",
+            backend,
+            resp.get("code"),
+            resp.get("status"),
+            _redbook_safe_backend_text(str(resp.get("error") or "")),
+        )
+        raise ArchiveError(
+            "xiaohongshu_full_inventory_failed",
+            "小红书作品列表读取失败。请确认作者主页能在所选浏览器正常打开，并复制包含查询参数的完整链接。",
+            69,
+        )
     cleanup_cookie_file = False
     if known_ids:
         cookie_file = _resolve_xhs_cookie_file(browser, backend)
@@ -11889,6 +12093,7 @@ def self_check(root: Path) -> dict:
         from yt_dlp import YoutubeDL  # type: ignore[import-not-found]  # noqa: F401
     except ImportError as exc:
         raise ArchiveError("transparent_core_invalid", "透明派生核心无法加载。", 69) from exc
+    media_ops = _get_media_ops()
     model = Path(os.environ.get("WECHAT_WHISPER_MODEL", "").strip() or root / "models" / "ggml-small.bin").expanduser()
     return {
         "ok": True,
@@ -11902,7 +12107,7 @@ def self_check(root: Path) -> dict:
         "archive_root": str(root),
         "enabled": os.environ.get("WECHAT_ARCHIVE_ENABLED", "").strip().lower() in {"1", "true", "yes"},
         "transparent_core": str(core),
-        "ffmpeg": shutil.which("ffmpeg"),
+        "ffmpeg": media_ops.backend_label() if media_ops.is_native_media_active() else shutil.which("ffmpeg"),
         "whisper_cli": shutil.which("whisper-cli"),
         "whisper_model": str(model) if model.is_file() else None,
     }

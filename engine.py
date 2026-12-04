@@ -353,6 +353,10 @@ def get_mod():
     return _MOD
 
 
+def _get_media_ops():
+    return get_mod()._get_media_ops()
+
+
 def self_check():
     try:
         if not bundled_runtime.warm():
@@ -367,8 +371,16 @@ def self_check():
             redbook = mod._redbook_command()
         except Exception:
             redbook = None
+        media_ops = mod._get_media_ops()
+        if media_ops.is_native_media_active():
+            native_label = media_ops.backend_label()
+            ffmpeg_val = native_label
+            ffprobe_val = native_label
+        else:
+            ffmpeg_val = shutil.which("ffmpeg")
+            ffprobe_val = shutil.which("ffprobe")
         result.update(app_version=app_runtime.VERSION, log_dir=str(app_runtime.DATA_DIR / "logs"),
-                      ffmpeg=shutil.which("ffmpeg"), ffprobe=shutil.which("ffprobe"), redbook=bool(redbook))
+                      ffmpeg=ffmpeg_val, ffprobe=ffprobe_val, redbook=bool(redbook))
         result["download_ready"] = bool(result["ffmpeg"] and result["ffprobe"] and redbook)
         return result
     except Exception as exc:  # noqa: BLE001
@@ -909,14 +921,8 @@ def work_media_preview(job_id, item_id, part_id, motion):
             if motion and len(data) > 12 and data[4:8] == b"ftyp":
                 return data, "video/mp4"
             if not motion and mod.media_extension_from_bytes(mime, final, data) != ".bin":
-                from io import BytesIO
-                from PIL import Image, ImageOps
-                out = BytesIO()
-                with Image.open(BytesIO(data)) as image:
-                    image = ImageOps.exif_transpose(image)
-                    image.thumbnail((950, 950))
-                    image.convert("RGB").save(out, "JPEG", quality=84)
-                return out.getvalue(), "image/jpeg"
+                thumb_bytes = _get_media_ops().thumbnail_bytes(data, max_size=(950, 950), quality=84)
+                return thumb_bytes, "image/jpeg"
         except (mod.ArchiveError, ValueError, OSError):
             continue
     return None
@@ -1790,10 +1796,16 @@ def _pick_live_photo_image(item_dir: Path) -> Path | None:
 
 
 def _ensure_video_cover(video_path: Path, cover_path: Path, ffmpeg: str | None) -> bool:
-    """用 ffmpeg 从视频里抽第一帧作为 cover.jpg。如已存在则跳过。"""
+    """用原生媒体桥或 ffmpeg 从视频里抽第一帧作为 cover.jpg。如已存在则跳过。"""
     cover_path = cover_path.with_suffix(".jpg") if cover_path.suffix.lower() != ".jpg" else cover_path
     if cover_path.is_file():
         return True
+    try:
+        native_ok = _get_media_ops().extract_video_cover_native(video_path, cover_path, at_seconds=0.4)
+        if native_ok is not None:
+            return native_ok
+    except Exception:
+        return False
     if not ffmpeg or not Path(ffmpeg).is_file():
         return False
     try:
@@ -1809,7 +1821,13 @@ def _ensure_video_cover(video_path: Path, cover_path: Path, ffmpeg: str | None) 
 
 
 def _find_ffmpeg() -> str | None:
-    """查找 ffmpeg 可执行文件路径。"""
+    """查找 ffmpeg 可执行文件路径（或返回原生媒体桥标识）。"""
+    try:
+        media_ops = _get_media_ops()
+        if media_ops.is_native_media_active():
+            return media_ops.backend_label()
+    except Exception:
+        pass
     bundled_runtime.ensure("media")
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
@@ -1878,7 +1896,7 @@ def _http_opener_with_douyin_cookie():
                 jar.set_cookie(c)
         except Exception:
             pass
-    else:
+    elif os.environ.get("WORKS_ANDROID") != "1" and os.environ.get("WORKS_IOS") != "1":
         # 2) 兜底：从浏览器实时提取（首次运行可能还没有 cookies/douyin.txt）
         try:
             from yt_dlp.cookies import extract_cookies_from_browser  # type: ignore

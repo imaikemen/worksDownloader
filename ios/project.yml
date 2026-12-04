@@ -1,0 +1,79 @@
+name: WorksDownloader
+options:
+  bundleIdPrefix: io.worksdownloader
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "2.1.1"
+    CURRENT_PROJECT_VERSION: "22001"
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    ALWAYS_SEARCH_USER_PATHS: NO
+
+targets:
+  WorksDownloader:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+      - path: Resources/Assets.xcassets
+      - path: generated/works-core.zip
+        buildPhase: resources
+      - path: generated/app
+        type: folder
+        buildPhase: resources
+    info:
+      path: Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.worksdownloader.ios
+        PRODUCT_NAME: WorksDownloader
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/WorksDownloader-Bridging-Header.h
+        # Keep @_cdecl C symbols resolvable via Python ctypes.CDLL(None) in Release builds
+        DEAD_CODE_STRIPPING: NO
+        STRIP_INSTALLED_PRODUCT: NO
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-Wl,-export_dynamic"
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Support"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    dependencies:
+      - framework: Support/Python.xcframework
+        embed: true
+        codeSign: false
+      - sdk: AVFoundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreMedia.framework
+      - sdk: ImageIO.framework
+      - sdk: Photos.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: WebKit.framework
+    postBuildScripts:
+      - name: Install Embedded Python Stdlib and Frameworks
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          UTILS="$PROJECT_DIR/Support/Python.xcframework/build/utils.sh"
+          if [ ! -f "$UTILS" ]; then
+            echo "ERROR: Missing $UTILS — run python3 ios/prepare_native.py first."
+            exit 1
+          fi
+          source "$UTILS"
+          export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+          install_python Support/Python.xcframework app
