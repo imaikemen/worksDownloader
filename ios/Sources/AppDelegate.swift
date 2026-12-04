@@ -9,6 +9,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        PhotosAndStorage.shared.isPad = (UIDevice.current.userInterfaceIdiom == .pad)
         let win = UIWindow(frame: UIScreen.main.bounds)
         let root = MainViewController()
         mainController = root

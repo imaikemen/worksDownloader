@@ -14,9 +14,13 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
     private let statusLabel = UILabel()
     private let retryButton = UIButton(type: .system)
 
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        return webView != nil ? .lightContent : .default
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = UIColor(red: 0.961, green: 0.969, blue: 0.984, alpha: 1.0)
         NativeBridge.shared.mainController = self
         setupBootUI()
         beginStartup()
@@ -120,7 +124,10 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
         wv.translatesAutoresizingMaskIntoConstraints = false
         wv.navigationDelegate = self
         wv.uiDelegate = self
-        wv.scrollView.contentInsetAdjustmentBehavior = .automatic
+        wv.isOpaque = true
+        wv.backgroundColor = UIColor(red: 0.961, green: 0.969, blue: 0.984, alpha: 1.0)
+        wv.scrollView.backgroundColor = UIColor(red: 0.961, green: 0.969, blue: 0.984, alpha: 1.0)
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.allowsBackForwardNavigationGestures = false
         #if DEBUG
         if #available(iOS 16.4, *) {
@@ -130,13 +137,21 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
 
         view.addSubview(wv)
         NSLayoutConstraint.activate([
-            wv.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            wv.topAnchor.constraint(equalTo: view.topAnchor),
             wv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             wv.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             wv.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
         bootStack.isHidden = true
         webView = wv
+        setNeedsStatusBarAppearanceUpdate()
+
+        // Bootstrap session cookie via HTTP Set-Cookie on /__ios_auth?token=... -> 302 /
+        // Avoids WKHTTPCookieStore cold-start race conditions on 127.0.0.1.
+        var authComps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        authComps?.path = "/__ios_auth"
+        authComps?.queryItems = [URLQueryItem(name: "token", value: token)]
+        let launchURL = authComps?.url ?? url
 
         let cookieProps: [HTTPCookiePropertyKey: Any] = [
             .domain: "127.0.0.1",
@@ -149,11 +164,11 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
         if let cookie = HTTPCookie(properties: cookieProps) {
             config.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
                 DispatchQueue.main.async {
-                    self?.webView?.load(URLRequest(url: url))
+                    self?.webView?.load(URLRequest(url: launchURL))
                 }
             }
         } else {
-            wv.load(URLRequest(url: url))
+            wv.load(URLRequest(url: launchURL))
         }
 
         if let compErr = connection["component_error"] as? String, !compErr.isEmpty {

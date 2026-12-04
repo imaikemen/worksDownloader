@@ -24,13 +24,12 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
+      - path: Resources/LaunchScreen.storyboard
       - path: generated/works-core.zip
         buildPhase: resources
       - path: generated/app
         type: folder
         buildPhase: resources
-    info:
-      path: Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.worksdownloader.ios

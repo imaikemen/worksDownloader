@@ -112,6 +112,11 @@ jobs:
           test -d "$STAGE/Payload/WorksDownloader.app/python/lib/python3.13" || { echo "ERROR: Missing python/lib/python3.13"; ls -la "$STAGE/Payload/WorksDownloader.app/python" || true; exit 1; }
           test -d "$STAGE/Payload/WorksDownloader.app/Frameworks/Python.framework" || { echo "ERROR: Missing Frameworks/Python.framework"; ls -la "$STAGE/Payload/WorksDownloader.app/Frameworks" || true; exit 1; }
 
+          # Verify custom Info.plist was preserved (prevents letterboxing & missing permissions)
+          plutil -extract UILaunchStoryboardName raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "LaunchScreen"
+          plutil -extract UIFileSharingEnabled raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "true"
+          plutil -extract NSPhotoLibraryAddUsageDescription raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -q "."
+
           # Verify all 3 exported C symbols exist for Python ctypes.CDLL(None)
           SYMBOLS=$(nm -gU "$STAGE/Payload/WorksDownloader.app/WorksDownloader")
           for sym in works_ios_bridge_call works_ios_media_call works_ios_free_str; do

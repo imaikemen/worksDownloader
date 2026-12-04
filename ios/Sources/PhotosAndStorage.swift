@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import UIKit
 
 /// Manages persistent app storage (preserved across 7-day IPA re-signings),
 /// iOS Files app visibility (``Documents/WorksDownloader``), and System Photos /
@@ -9,6 +10,7 @@ final class PhotosAndStorage {
 
     private let lock = NSLock()
     private var exportingCount = 0
+    var isPad = false
 
     private init() {}
 
@@ -35,8 +37,9 @@ final class PhotosAndStorage {
     func storageStatus() -> [String: Any] {
         let authStatus = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         let photosAuthorized = (authStatus == .authorized || authStatus == .limited)
+        let deviceName = isPad ? "我的 iPad" : "我的 iPhone"
         return [
-            "label": "文件 App / 我的 iPhone / WorksDownloader",
+            "label": "文件 App / \(deviceName) / WorksDownloader",
             "path": archiveDirectory.path,
             "filesAppVisible": true,
             "photosAuthorized": photosAuthorized,

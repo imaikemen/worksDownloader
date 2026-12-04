@@ -67,6 +67,8 @@ def _write_zip_bytes(zf: ZipFile, arcname: str, data: bytes) -> None:
 
 def _adapt_mobile_index(raw_html: str) -> bytes:
     replacements = (
+        ('<meta name="viewport" content="width=device-width, initial-scale=1">',
+         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'),
         ("· Android</title>", "· iOS</title>"),
         ("安卓版使用帮助", "iOS 版使用帮助"),
         (">选择文件夹</button>", ">查看保存位置</button>"),
@@ -78,6 +80,14 @@ def _adapt_mobile_index(raw_html: str) -> bytes:
     adapted = raw_html
     for old, new in replacements:
         adapted = adapted.replace(old, new)
+    ios_safe_area_css = (
+        "\n  /* iOS edge-to-edge safe area insets */\n"
+        "  header.app{padding-top:calc(14px + env(safe-area-inset-top, 0px))}\n"
+        "  .container{padding-bottom:calc(80px + env(safe-area-inset-bottom, 0px))}\n"
+        "</style>"
+    )
+    if "</style>" in adapted:
+        adapted = adapted.replace("</style>", ios_safe_area_css, 1)
     return adapted.encode("utf-8")
 
 

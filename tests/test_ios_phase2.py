@@ -276,9 +276,23 @@ class FivePlatformAndWorksIosServerTests(unittest.TestCase):
                 finally:
                     c.close()
 
-            # 1. Auth enforcement
+            # 1. Auth enforcement + /__ios_auth Set-Cookie bootstrap
             self.assertEqual(req("GET", "/api/ios/storage", cookie=None)[0], 403)
             self.assertEqual(req("GET", "/api/ios/storage", origin="https://evil.example")[0], 403)
+            self.assertEqual(req("GET", "/__ios_auth?token=wrong", cookie=None)[0], 403)
+
+            auth_conn = http.client.HTTPConnection(host, port, timeout=5)
+            try:
+                auth_conn.request("GET", f"/__ios_auth?token={token}", headers={"Host": f"127.0.0.1:{port}"})
+                auth_resp = auth_conn.getresponse()
+                auth_resp.read()
+                self.assertEqual(auth_resp.status, 302)
+                self.assertEqual(auth_resp.getheader("Location"), "/")
+                set_cookie = auth_resp.getheader("Set-Cookie") or ""
+                self.assertIn(f"works_ios={token}", set_cookie)
+                self.assertIn("HttpOnly", set_cookie)
+            finally:
+                auth_conn.close()
 
             # 2. Storage status (both /api/ios/* and compatible /api/android/* + works_android cookie alias)
             status, data = req("GET", "/api/ios/storage")

@@ -32,7 +32,7 @@ import secrets
 import sys
 import threading
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 _LOCK = threading.Lock()
@@ -397,9 +397,24 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
                 return ""
 
             def do_GET(self):
+                parsed_req = urlsplit(self.path)
+                path = parsed_req.path
+                if path == "/__ios_auth":
+                    host = f"127.0.0.1:{self.server.server_port}"
+                    if self.headers.get("Host") != host:
+                        return self._send_json({"ok": False}, 403)
+                    supplied = (parse_qs(parsed_req.query).get("token") or [""])[0]
+                    if not supplied or not secrets.compare_digest(supplied, token):
+                        return self._send_json({"ok": False}, 403)
+                    self.send_response(302)
+                    self.send_header("Set-Cookie", f"works_ios={token}; Path=/; HttpOnly; SameSite=Strict")
+                    self.send_header("Location", "/")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if not self.authorized():
                     return self._send_json({"ok": False}, 403)
-                path = urlsplit(self.path).path
                 if path in {"/api/ios/storage", "/api/android/storage"}:
                     return self._send_json({"ok": True, **json.loads(str(bridge().storageStatus()))})
                 if path == "/api/selfcheck" and _COMPONENT_ERROR:
