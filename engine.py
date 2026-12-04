@@ -435,13 +435,19 @@ def _x_pagination_public(creator: dict) -> dict | None:
 
 def inspect_creator(url: str, browser: str | None = None, *, guest_only=False):
     mod = get_mod()
-    url, platform = mod.submission_url(url)
-    submitted_url = url
+    try:
+        url, platform = mod.shared_submission_url(url)
+    except mod.ArchiveError as shared_err:
+        try:
+            url, platform = mod.submission_url(url)
+        except mod.ArchiveError:
+            raise shared_err
     url = mod.resolve_transparent_core_url(url, platform)
     url, platform = mod.submission_url(url)
     root = get_archive_root(platform)
     prepare_archive_root(root, platform)
-    browser = (browser or "firefox").strip().lower()
+    default_browser = "builtin" if (os.environ.get("WORKS_IOS") == "1" or os.environ.get("WORKS_ANDROID") == "1") else "firefox"
+    browser = (browser or default_browser).strip().lower()
     is_profile = mod.is_creator_profile_url(url, platform)
     if guest_only:
         if platform == "bilibili":
@@ -510,8 +516,8 @@ def inspect_creator(url: str, browser: str | None = None, *, guest_only=False):
         if isinstance(pag, dict):
             pag["next_allowed_at"] = next_at
             mod.write_json(mpath, mdata)
-    bind_inventory_author(job_id, root, profile_url=submitted_url)
-    return {**result, **inventory_view(job_id, prefetch=True)}
+    bind_inventory_author(job_id, root, profile_url=url)
+    return {**result, **inventory_view(job_id, prefetch=True), "source_url": url}
 
 
 def _inspect_douyin_with_browser(mod, url, root, browser, *, single_work=False):
@@ -807,7 +813,7 @@ def bind_inventory_author(job_id, root, *, profile_url=None):
 
 def inventory_items(manifest):
     folder = manifest.get("author_folder")
-    return [dict(item, _author_folder=folder, _direct_archive=manifest.get("direct_archive"))
+    return [dict(item, _platform=manifest.get("platform"), _author_folder=folder, _direct_archive=manifest.get("direct_archive"))
             for item in (manifest.get("inventory") or {}).get("items", [])]
 
 
@@ -1569,13 +1575,13 @@ def import_manual_cookies(platform: str, raw_text: str):
     return result
 
 
-def save_webview_cookies(platform: str, raw_cookies: list[dict]):
-    """保存应用内 WebView2 登录窗口读取的平台 Cookie。"""
+def save_webview_cookies(platform: str, raw_cookies: list[dict], *, mobile_sync: bool = False):
+    """保存应用内登录窗口读取的平台 Cookie。"""
     if platform not in COOKIE_PLATFORMS:
         raise EngineError("当前版本支持抖音、小红书、RedNote、微博、X 与 B站。")
     mod = get_mod()
     with COOKIE_LOCK:
-        result = mod.save_webview_cookies(platform, raw_cookies, _cookie_archive_root(platform))
+        result = mod.save_webview_cookies(platform, raw_cookies, _cookie_archive_root(platform), mobile_sync=mobile_sync)
     if result.get("ok") and platform in {"xiaohongshu", "rednote"}:
         mod.invalidate_redbook_cache()
     return result
@@ -1730,6 +1736,8 @@ def _content_dir_for_item(item: dict, *, root=None) -> Path | None:
 
 
 def _platform_for_item(item: dict) -> str:
+    if item.get("_platform") in PLATFORMS:
+        return item["_platform"]
     url = item.get("url") or ""
     if "douyin.com" in url:
         return "douyin"
@@ -1890,8 +1898,7 @@ def _http_opener_with_douyin_cookie():
         return cached[1]
     if cj_path and Path(cj_path).is_file():
         try:
-            mjar = http.cookiejar.MozillaCookieJar(str(cj_path))
-            mjar.load(ignore_discard=True, ignore_expires=True)
+            mjar = mod.read_platform_cookie_file(cj_path)
             for c in mjar:
                 jar.set_cookie(c)
         except Exception:
@@ -1959,8 +1966,7 @@ def _http_opener_with_xiaohongshu_cookie(backend: str = "xhs"):
     jar = http.cookiejar.CookieJar()
     if cj_path and Path(cj_path).is_file() and mod is not None:
         try:
-            mjar = http.cookiejar.MozillaCookieJar(str(cj_path))
-            mjar.load(ignore_discard=True, ignore_expires=True)
+            mjar = mod.read_platform_cookie_file(cj_path)
             allowed = mod.PLATFORM_COOKIE_DOMAINS.get(slot, ())
             for cookie in mjar:
                 if mod._cookie_matches_platform(cookie.domain, allowed):
@@ -2006,8 +2012,7 @@ def _http_opener_with_weibo_cookie():
     jar = http.cookiejar.CookieJar()
     if cj_path and Path(cj_path).is_file():
         try:
-            mjar = http.cookiejar.MozillaCookieJar(str(cj_path))
-            mjar.load(ignore_discard=True, ignore_expires=True)
+            mjar = mod.read_platform_cookie_file(cj_path)
             for cookie in mjar:
                 jar.set_cookie(cookie)
         except Exception:
@@ -2033,16 +2038,8 @@ def _http_opener_with_x_cookie():
 
 def fetch_remote_preview(item: dict) -> tuple[bytes, str] | None:
     """从主页/详情 API 取得一张预览图，供本地缓存或 HTTP 回退使用。"""
-    iid = str(item.get("id") or "").strip()
     platform = _platform_for_item(item)
-    valid_id = iid.isdigit() and len(iid) >= 14
-    if platform == "xiaohongshu":
-        valid_id = bool(re.fullmatch(r"[0-9a-fA-F]{24}", iid))
-    elif platform == "weibo":
-        valid_id = bool(re.fullmatch(r"[0-9A-Za-z]{6,32}", iid))
-    elif platform == "x":
-        valid_id = iid.isdigit() and len(iid) >= 6
-    if not valid_id:
+    if not _preview_key(item):
         return None
     mod = get_mod()
     if item.get("guest_only") or platform == "bilibili":
@@ -2296,6 +2293,11 @@ def fetch_author_avatar(platform: str, url: str = "", key: str = "", *, snapshot
 
 
 _PREVIEW_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif")
+_PREVIEW_ID_FORMATS = {
+    "bilibili": r"(?:BV[0-9A-Za-z]{10}|[0-9]{1,30})(?::p[1-9][0-9]{0,5})?",
+    "weibo": r"[0-9A-Za-z]{1,32}",
+    "xiaohongshu": r"[0-9a-fA-F]{24}",
+}
 _PREVIEW_STATE_LOCK = threading.Lock()
 _PREVIEW_STATE: dict[tuple, dict] = {}
 _PREVIEW_ACTIVE = set()
@@ -2309,14 +2311,20 @@ def _preview_directory(item, root):
     return directory
 
 
+def _preview_key(item):
+    identifier = str(item.get("id") or "").strip()
+    pattern = _PREVIEW_ID_FORMATS.get(_platform_for_item(item), r"[0-9]{1,32}")
+    return identifier.replace(":", "_") if re.fullmatch(pattern, identifier) else ""
+
+
 def preview_cache_path(item: dict, *, root=None) -> Path | None:
     """返回已有的本地预览缓存路径；不会触发网络请求。"""
-    iid = str(item.get("id") or "").strip()
-    if not iid or not (iid.isdigit() or re.fullmatch(r"[0-9a-fA-F]{24}", iid)):
+    key = _preview_key(item)
+    if not key:
         return None
     cache_dir = _preview_directory(item, root)
     for extension in _PREVIEW_EXTENSIONS:
-        candidate = cache_dir / f"{iid}{extension}"
+        candidate = cache_dir / f"{key}{extension}"
         try:
             if candidate.is_file() and candidate.stat().st_size > 100:
                 return candidate
@@ -2354,14 +2362,17 @@ def cache_remote_preview(item: dict, fetched: tuple[bytes, str] | None = None, *
         "image/avif": ".avif",
         "image/gif": ".gif",
     }.get(content_type, ".jpg")
+    key = _preview_key(item)
+    if not key:
+        return None
     iid = str(item.get("id") or "").strip()
     cache_dir = _preview_directory(item, root)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    target = cache_dir / f"{iid}{extension}"
+    target = cache_dir / f"{key}{extension}"
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="wb", prefix=f".{iid}.", suffix=".tmp", dir=cache_dir, delete=False
+            mode="wb", prefix=f".{key}.", suffix=".tmp", dir=cache_dir, delete=False
         ) as handle:
             temporary = Path(handle.name)
             handle.write(body)

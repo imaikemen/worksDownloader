@@ -13,23 +13,25 @@ final class MediaEngine {
     private init() {}
 
     func handle(op: String, payload: [String: Any]) -> [String: Any] {
-        switch op {
-        case "image_probe":
-            return probeImage(payload: payload)
-        case "image_thumbnail":
-            return thumbnailBytes(payload: payload)
-        case "image_thumbnail_file":
-            return thumbnailToFile(payload: payload)
-        case "video_probe":
-            return probeVideo(payload: payload)
-        case "video_cover":
-            return extractVideoCover(payload: payload)
-        case "video_remux_av":
-            return remuxVideoAudio(payload: payload)
-        case "video_remux_container":
-            return remuxContainer(payload: payload)
-        default:
-            return ["ok": false, "error": "Unknown media op: \(op)"]
+        return autoreleasepool {
+            switch op {
+            case "image_probe":
+                return probeImage(payload: payload)
+            case "image_thumbnail":
+                return thumbnailBytes(payload: payload)
+            case "image_thumbnail_file":
+                return thumbnailToFile(payload: payload)
+            case "video_probe":
+                return probeVideo(payload: payload)
+            case "video_cover":
+                return extractVideoCover(payload: payload)
+            case "video_remux_av":
+                return remuxVideoAudio(payload: payload)
+            case "video_remux_container":
+                return remuxContainer(payload: payload)
+            default:
+                return ["ok": false, "error": "Unknown media op: \(op)"]
+            }
         }
     }
 

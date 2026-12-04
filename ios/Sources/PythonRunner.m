@@ -311,6 +311,71 @@ static NSString *FetchPythonExceptionSummary(void) {
     return active;
 }
 
+- (nullable NSDictionary<NSString *, id> *)ensureServerAlive {
+    if (!self.interpreterReady) {
+        return nil;
+    }
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    NSDictionary<NSString *, id> *parsed = nil;
+    PyObject *module = PyImport_ImportModule("works_ios");
+    if (module) {
+        PyObject *fn = PyObject_GetAttrString(module, "ensure_server_alive");
+        if (fn && PyCallable_Check(fn)) {
+            PyObject *ret = PyObject_CallNoArgs(fn);
+            if (ret && PyUnicode_Check(ret)) {
+                const char *utf8 = PyUnicode_AsUTF8(ret);
+                if (utf8) {
+                    NSData *data = [NSData dataWithBytes:utf8 length:strlen(utf8)];
+                    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    if ([obj isKindOfClass:[NSDictionary class]]) {
+                        parsed = (NSDictionary *)obj;
+                    }
+                }
+            } else if (!ret) {
+                PyErr_Clear();
+            }
+            Py_XDECREF(ret);
+        }
+        Py_XDECREF(fn);
+        Py_DECREF(module);
+    } else {
+        PyErr_Clear();
+    }
+    PyGILState_Release(gstate);
+    if (parsed && [parsed[@"ok"] boolValue] && parsed[@"url"] && parsed[@"token"]) {
+        @synchronized (self) {
+            NSMutableDictionary *updated = self.cachedConnection
+                ? [self.cachedConnection mutableCopy]
+                : [NSMutableDictionary dictionary];
+            updated[@"url"] = parsed[@"url"];
+            updated[@"token"] = parsed[@"token"];
+            self.cachedConnection = [updated copy];
+        }
+    }
+    return parsed;
+}
+
+- (void)onEnterBackground {
+    if (!self.interpreterReady) {
+        return;
+    }
+    PyGILState_STATE gstate = PyGILState_Ensure();
+    PyObject *module = PyImport_ImportModule("works_ios");
+    if (module) {
+        PyObject *fn = PyObject_GetAttrString(module, "on_enter_background");
+        if (fn && PyCallable_Check(fn)) {
+            PyObject *ret = PyObject_CallNoArgs(fn);
+            Py_XDECREF(ret);
+            if (!ret) PyErr_Clear();
+        }
+        Py_XDECREF(fn);
+        Py_DECREF(module);
+    } else {
+        PyErr_Clear();
+    }
+    PyGILState_Release(gstate);
+}
+
 - (void)stopEngine {
     if (!self.interpreterReady) {
         return;

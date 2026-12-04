@@ -1222,7 +1222,7 @@ class Handler(BaseHTTPRequestHandler):
                     info = mobile.open_login(
                         platform,
                         site,
-                        _BUILTIN_LOGIN_TARGETS,
+                        _MOBILE_LOGIN_TARGETS,
                         browser=data.get("browser") is True,
                     )
                 else:
@@ -1363,6 +1363,15 @@ _BUILTIN_LOGIN_TARGETS = {
     ("weibo", ""): ("微博登录 - 作品下载助手", "https://weibo.com/"),
     ("x", ""): ("X 登录 - 作品下载助手", "https://x.com/"),
     ("bilibili", ""): ("B站登录 - 作品下载助手", "https://www.bilibili.com/"),
+}
+_MOBILE_LOGIN_TARGETS = {
+    ("douyin", ""): ("抖音网页版登录", "https://www.douyin.com/jingxuan"),
+    ("xiaohongshu", ""): ("小红书网页登录", "https://www.xiaohongshu.com/login?redirectPath=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore"),
+    ("xiaohongshu", "rednote"): ("RedNote 网页登录", "https://www.rednote.com/login?redirectPath=https%3A%2F%2Fwww.rednote.com%2Fexplore"),
+    ("rednote", ""): ("RedNote 网页登录", "https://www.rednote.com/login?redirectPath=https%3A%2F%2Fwww.rednote.com%2Fexplore"),
+    ("weibo", ""): ("微博电脑版登录", "https://passport.weibo.com/sso/signin?entry=miniblog&r=https%3A%2F%2Fweibo.com%2F"),
+    ("x", ""): ("X 网页登录", "https://x.com/i/flow/login"),
+    ("bilibili", ""): ("B 站网页登录", "https://passport.bilibili.com/login"),
 }
 
 

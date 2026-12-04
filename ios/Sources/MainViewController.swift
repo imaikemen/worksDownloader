@@ -1,3 +1,4 @@
+import SafariServices
 import UIKit
 import WebKit
 
@@ -5,7 +6,9 @@ import WebKit
 final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     private var webView: WKWebView?
     private var localOrigin: URL?
+    private var currentToken: String?
     private var isLoaded = false
+    private var webViewTerminated = false
     private var lastOfferedChangeCount: Int = -1
     private var activeClipboardAlert: UIAlertController?
 
@@ -113,6 +116,8 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
             return
         }
         localOrigin = url
+        currentToken = token
+        webViewTerminated = false
 
         let config = WKWebViewConfiguration()
         // Dedicated clean cookie store for 127.0.0.1 per launch (LoginViewController keeps .default()).
@@ -175,11 +180,7 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
         setNeedsStatusBarAppearanceUpdate()
 
         // /__ios_auth?token=... directly returns 200 OK index.html + Set-Cookie (SameSite=Lax, HttpOnly).
-        var authComps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        authComps?.path = "/__ios_auth"
-        authComps?.queryItems = [URLQueryItem(name: "token", value: token)]
-        let launchURL = authComps?.url ?? url
-        wv.load(URLRequest(url: launchURL))
+        wv.load(URLRequest(url: authLaunchURL(origin: url, token: token)))
 
         if let compErr = connection["component_error"] as? String, !compErr.isEmpty {
             showToast(compErr)
@@ -188,10 +189,51 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
 
     // MARK: - Foreground & UI Refresh
 
+    private func authLaunchURL(origin: URL, token: String) -> URL {
+        var authComps = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+        authComps?.path = "/__ios_auth"
+        authComps?.queryItems = [URLQueryItem(name: "token", value: token)]
+        return authComps?.url ?? origin
+    }
+
     func handleReturnToForeground() {
-        guard isLoaded else { return }
-        refreshFrontend()
-        webView?.evaluateJavaScript("if (typeof window.maybeOfferClipboard === 'function') window.maybeOfferClipboard();", completionHandler: nil)
+        guard webView != nil else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let state = PythonRunner.shared().ensureServerAlive()
+            DispatchQueue.main.async {
+                guard let self = self, let wv = self.webView else { return }
+                var mustReload = self.webViewTerminated || !self.isLoaded || wv.url == nil
+                if let state = state, (state["ok"] as? Bool) == true,
+                   let newURLStr = state["url"] as? String,
+                   let newOrigin = URL(string: newURLStr),
+                   let newToken = state["token"] as? String {
+                    let samePort = (state["same_port"] as? Bool) ?? true
+                    if !samePort || self.localOrigin != newOrigin {
+                        self.localOrigin = newOrigin
+                        self.currentToken = newToken
+                        mustReload = true
+                    }
+                }
+                if mustReload, let origin = self.localOrigin, let token = self.currentToken {
+                    self.webViewTerminated = false
+                    self.isLoaded = false
+                    wv.load(URLRequest(url: self.authLaunchURL(origin: origin, token: token)))
+                    return
+                }
+                self.refreshFrontend()
+                wv.evaluateJavaScript(
+                    "if (typeof window.maybeOfferClipboard === 'function') window.maybeOfferClipboard();",
+                    completionHandler: nil
+                )
+            }
+        }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        DispatchQueue.global(qos: .utility).async {
+            PythonRunner.shared().onEnterBackground()
+        }
     }
 
     func refreshFrontend() {
@@ -214,7 +256,16 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
 
     func openExternalBrowser(urlString: String) {
         guard let url = URL(string: urlString), url.scheme?.lowercased() == "https" else { return }
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        // Present SFSafariViewController instead of UIApplication.shared.open so iOS Universal Links
+        // do NOT hijack Douyin/Weibo/Xiaohongshu URLs into installed third-party native apps.
+        let config = SFSafariViewController.Configuration()
+        config.entersReaderIfAvailable = false
+        config.barCollapsingEnabled = true
+        let safari = SFSafariViewController(url: url, configuration: config)
+        safari.dismissButtonStyle = .done
+        safari.modalPresentationStyle = .pageSheet
+        let host = presentedViewController ?? self
+        host.present(safari, animated: true)
     }
 
     func offerClipboard(automatic: Bool) {
@@ -376,7 +427,17 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoaded = true
+        webViewTerminated = false
         refreshFrontend()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Recover automatically when iOS reclaims WebKit WebContent memory in background.
+        webViewTerminated = true
+        isLoaded = false
+        if UIApplication.shared.applicationState == .active {
+            handleReturnToForeground()
+        }
     }
 
     // MARK: - WKUIDelegate (Native alert / confirm / prompt support for index.html)

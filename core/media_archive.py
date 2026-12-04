@@ -107,6 +107,7 @@ XHS_MEDIA_HOST_SUFFIXES = (".xhscdn.com", ".xhsimg.com", ".rednotecdn.com")
 XHS_MEDIA_EXACT_HOSTS = {"ci.xiaohongshu.com", "ci.rednote.com"}
 XHS_SHORT_HOSTS = {"xhslink.cn", "xhslink.com"}
 XHS_WEB_HOSTS = {"xiaohongshu.com", "rednote.com"}
+DOUYIN_WEB_HOSTS = {"douyin.com", "iesdouyin.com"}
 DOUYIN_MEDIA_HOST_SUFFIXES = (
     ".douyincdn.com", ".douyinpic.com", ".douyinstatic.com", ".douyinvod.com", ".zjcdn.com",
     ".byteimg.com", ".bytedance.com", ".bytecdn.cn", ".ibytedtos.com", ".snssdk.com",
@@ -1282,6 +1283,28 @@ def archive_article(url: str, root: Path) -> dict:
     return archive_article_html(final_url, data, root, media_fetcher=fetch_media, job_context=(job_id, job_dir, manifest))
 
 
+SHARE_SHORT_HOSTS = {
+    "douyin": {"v.douyin.com"},
+    "xiaohongshu": XHS_SHORT_HOSTS,
+    "bilibili": {"b23.tv"},
+    "weibo": {"t.cn"},
+    "x": {"t.co"},
+}
+SHORT_HOST_PLATFORMS = {host: platform for platform, hosts in SHARE_SHORT_HOSTS.items() for host in hosts}
+SHARED_LINK_RE = re.compile(
+    r"https?://[^\s<>\[\](){}\x22\x27\x60\u200b\u200c\ufeff，。！？；、（）【】《》：“”‘’「」『』]+",
+    re.IGNORECASE,
+)
+MARKDOWN_LINK_RE = re.compile(r"\[[^\]\r\n]*\]\(\s*<?(https?://[^\s<>\[\]()]+)>?\s*\)", re.IGNORECASE)
+WORK_ID_PATTERNS = {
+    "bilibili": r"(BV[0-9A-Za-z]{10})",
+    "xiaohongshu": r"/(?:explore|discovery/item)/([0-9a-fA-F]{24})(?:[/?]|$)",
+    "douyin": r"/(?:video|note)/(\d+)(?:[/?]|$)",
+    "weibo": r"/(?:\d+|detail|status)/([0-9A-Za-z]+)(?:[/?]|$)",
+    "x": r"/status(?:es)?/(\d+)(?:[/?]|$)",
+}
+
+
 def submission_url(raw: str) -> tuple[str, str]:
     if not raw or len(raw) > 4096:
         raise ArchiveError("invalid_url", "URL 为空或过长。")
@@ -1292,6 +1315,8 @@ def submission_url(raw: str) -> tuple[str, str]:
         raise ArchiveError("invalid_url", "只接受 HTTP(S) 分享链接。")
     if parsed.username or parsed.password or port not in (None, 80, 443):
         raise ArchiveError("invalid_url", "URL 不得包含账号信息或非标准端口。")
+    if host in SHORT_HOST_PLATFORMS:
+        return urlunsplit(("https", host, parsed.path or "/", parsed.query, "")), SHORT_HOST_PLATFORMS[host]
     if host == "mp.weixin.qq.com":
         platform = "wechat_official_account"
     elif host in {"weixin.qq.com", "channels.weixin.qq.com"} or host.endswith(".video.qq.com"):
@@ -1300,9 +1325,9 @@ def submission_url(raw: str) -> tuple[str, str]:
         platform = "bilibili"
     elif host_allowed(host, XHS_WEB_HOSTS | XHS_SHORT_HOSTS, (".xiaohongshu.com", ".rednote.com")):
         platform = "xiaohongshu"
-    elif host == "douyin.com" or host.endswith(".douyin.com"):
+    elif host_allowed(host, DOUYIN_WEB_HOSTS, (".douyin.com", ".iesdouyin.com")):
         platform = "douyin"
-    elif host in WEIBO_WEB_HOSTS or host.endswith(".weibo.com"):
+    elif host_allowed(host, WEIBO_WEB_HOSTS | {"weibo.cn"}, (".weibo.com", ".weibo.cn")):
         platform = "weibo"
     elif host in X_WEB_HOSTS or host.endswith(".x.com") or host.endswith(".twitter.com"):
         platform = "x"
@@ -1313,6 +1338,17 @@ def submission_url(raw: str) -> tuple[str, str]:
     netloc = host if port in (None, 80, 443) else parsed.netloc.lower()
     path = parsed.path or "/"
     query = parsed.query
+    if platform == "douyin":
+        profile = re.fullmatch(r"/share/user/([A-Za-z0-9_.-]+)/?", path)
+        if profile:
+            sec_uid = (parse_qs(query).get("sec_uid") or [profile.group(1)])[0]
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", sec_uid):
+                sec_uid = profile.group(1)
+            return f"https://www.douyin.com/user/{sec_uid}", "douyin"
+        work = re.fullmatch(r"/share/(video|note|slides)/(\d+)/?", path)
+        if work:
+            kind = "note" if work.group(1) == "slides" else work.group(1)
+            return f"https://www.douyin.com/{kind}/{work.group(2)}", "douyin"
     if platform == "bilibili":
         space_match = (
             re.fullmatch(r"/(\d+)(?:/(?:upload/)?video|/dynamic|/lists|/channel(?:/.*)?)?/?", path)
@@ -1330,6 +1366,18 @@ def submission_url(raw: str) -> tuple[str, str]:
             return f"https://weibo.com/u/{uid_match.group(1)}", "weibo"
         if netloc == "www.weibo.com":
             netloc = "weibo.com"
+    if platform == "xiaohongshu":
+        if netloc in {"m.xiaohongshu.com", "xiaohongshu.com"}:
+            netloc = "www.xiaohongshu.com"
+        elif netloc in {"m.rednote.com", "rednote.com"}:
+            netloc = "www.rednote.com"
+        mobile_note = re.fullmatch(r"/(?:(?:h5|m)/)?user/profile/[0-9a-fA-F]{24}/([0-9a-fA-F]{24})/?", path)
+        if mobile_note:
+            path = "/explore/" + mobile_note.group(1)
+        else:
+            mobile_profile = re.fullmatch(r"/(?:h5|m)/user/profile/([0-9a-fA-F]{24})/?", path)
+            if mobile_profile:
+                path = "/user/profile/" + mobile_profile.group(1)
     if platform == "x":
         netloc = "x.com"
         status_match = re.match(r"^/(?:i/web|i|([A-Za-z0-9_]{1,32}))/status(?:es)?/(\d+)(?:/.*)?$", path)
@@ -1340,6 +1388,24 @@ def submission_url(raw: str) -> tuple[str, str]:
         if prof_match and prof_match.group(1).lower() not in X_RESERVED_PATHS:
             return f"https://x.com/{prof_match.group(1)}", "x"
     return urlunsplit(("https", netloc, path, query, "")), platform
+
+
+def shared_submission_url(text: str) -> tuple[str, str]:
+    text = html.unescape(text).replace(r"\/", "/")
+    text = re.sub(r"(https?)\\:(?=//)", r"\1:", text, flags=re.IGNORECASE)
+    text = MARKDOWN_LINK_RE.sub(r"\1", text)
+    first_error = None
+    for match in SHARED_LINK_RE.finditer(text):
+        candidate = match.group().rstrip(".,!?;:)]}」』…")
+        try:
+            url, platform = submission_url(candidate)
+            if platform in SHARE_SHORT_HOSTS:
+                return url, platform
+        except ArchiveError as error:
+            first_error = first_error or error
+    if first_error and SHARED_LINK_RE.fullmatch(text.strip()):
+        raise first_error
+    raise ArchiveError("share_url_missing", "分享内容里没有找到支持平台的网页链接。请从平台复制作品或作者主页的分享内容。")
 
 
 def canonical_url(raw: str) -> str:
@@ -1376,16 +1442,9 @@ def stable_content_id(platform: str, url: str) -> str:
 
 def submission_content_id(platform: str, url: str) -> str:
     host = (_split_url(url).hostname or "").lower()
-    if host in {"b23.tv", "v.douyin.com"} | XHS_SHORT_HOSTS:
+    if host in SHARE_SHORT_HOSTS.get(platform, ()):
         url = resolve_transparent_core_url(url, platform)
-    patterns = {
-        "bilibili": r"(BV[0-9A-Za-z]{10})",
-        "xiaohongshu": r"/(?:explore|discovery/item)/([0-9a-fA-F]{24})(?:[/?]|$)",
-        "douyin": r"/video/(\d+)(?:[/?]|$)",
-        "weibo": r"/(?:\d+|detail|status)/([0-9A-Za-z]+)(?:[/?]|$)",
-        "x": r"/status(?:es)?/(\d+)(?:[/?]|$)",
-    }
-    match = re.search(patterns.get(platform, r"(?!)"), url)
+    match = re.search(WORK_ID_PATTERNS.get(platform, r"(?!)"), url)
     if match:
         content_id = match.group(1)
         if platform == "bilibili":
@@ -2815,7 +2874,7 @@ def _make_cookie(name: str, value: str, domain: str, path: str = "/", *, expires
                  secure: bool = True, httponly: bool = False) -> http.cookiejar.Cookie:
     dom = str(domain or "").strip().lower()
     dom_dot = dom.startswith(".")
-    rest = {"HttpOnly": None} if httponly else {}
+    rest = {http.cookiejar.HTTPONLY_ATTR: None} if httponly else {}
     return http.cookiejar.Cookie(
         version=0,
         name=name,
@@ -2883,17 +2942,30 @@ def _read_cookie_meta() -> dict:
     return {}
 
 
-def _record_cookie_meta(platform: str, source: str, count: int) -> None:
+def _record_cookie_meta(platform: str, source: str, count: int, *, verified: bool = False) -> None:
     meta = _read_cookie_meta()
     meta[platform] = {
         "source": str(source or "unknown"),
         "count": int(count),
         "updated_at": utc_now(),
     }
+    if verified:
+        meta[platform]["verified"] = True
     try:
         write_json(cookie_meta_path(), meta)
     except OSError:
         pass
+
+
+def read_platform_cookie_file(path: Path) -> http.cookiejar.MozillaCookieJar:
+    loaded = http.cookiejar.MozillaCookieJar(str(path))
+    loaded.load(ignore_discard=True, ignore_expires=True)
+    # Existing Netscape files written by yt-dlp use 0 for session cookies.
+    for cookie in loaded:
+        if cookie.expires == 0:
+            cookie.expires = None
+            cookie.discard = True
+    return loaded
 
 
 def _load_mozilla_jar_safe(path: Path) -> http.cookiejar.MozillaCookieJar | None:
@@ -2902,11 +2974,42 @@ def _load_mozilla_jar_safe(path: Path) -> http.cookiejar.MozillaCookieJar | None
     try:
         if path.stat().st_size <= 0:
             return None
-        loaded = http.cookiejar.MozillaCookieJar(str(path))
-        loaded.load(ignore_discard=True, ignore_expires=True)
-        return loaded
+        return read_platform_cookie_file(path)
     except (OSError, http.cookiejar.LoadError):
         return None
+
+
+_DOUYIN_INVENTORY_URL = "https://www.douyin.com/aweme/v1/web/aweme/post/"
+_WEIBO_SESSION_URL = "https://weibo.com/ajax/config/get"
+
+
+def _request_cookie_values(jar, url: str) -> dict[str, str]:
+    policy = http.cookiejar.DefaultCookiePolicy(
+        strict_ns_domain=http.cookiejar.DefaultCookiePolicy.DomainStrictNonDomain
+    )
+    scoped = http.cookiejar.CookieJar(policy)
+    for cookie in jar or ():
+        scoped.set_cookie(cookie)
+    request = Request(url)
+    scoped.add_cookie_header(request)
+    values = {}
+    for pair in (request.get_header("Cookie") or "").split(";"):
+        name, separator, value = pair.strip().partition("=")
+        if separator:
+            values.setdefault(name, value)
+    return values
+
+
+def _mobile_cookie_problem(platform: str, jar) -> str:
+    if platform == "douyin":
+        values = _request_cookie_values(jar, _DOUYIN_INVENTORY_URL)
+        if not any(values.get(name) for name in ("sessionid", "sessionid_ss", "sid_tt")):
+            return "抖音主站尚未确认账号登录。请在应用内网页完成登录后，再点「同步登录」。"
+        if not (values.get("UIFID") or values.get("UIFID_TEMP")):
+            return "抖音网页尚未提供盘点所需的会话标识（UIFID）。请确认网页上的账号已登录，再点「同步登录」。"
+    elif platform == "weibo" and not _request_cookie_values(jar, _WEIBO_SESSION_URL).get("SUB"):
+        return "微博主站尚未收到登录信息。请在应用内网页完成登录并返回微博首页，再点「同步登录」。"
+    return ""
 
 
 def _inspect_xhs_slot_status(backend: str, meta: dict) -> dict:
@@ -2965,6 +3068,12 @@ def cookie_status_summary() -> dict:
             "source": str(info.get("source") or ("saved" if exists else "")),
             "updated_at": str(info.get("updated_at") or ""),
         }
+        if (os.environ.get("WORKS_ANDROID") == "1" or os.environ.get("WORKS_IOS") == "1") and platform in {"douyin", "weibo"} and exists:
+            problem = _mobile_cookie_problem(platform, _load_mozilla_jar_safe(jar_path))
+            result[platform]["has_session"] = not problem
+            result[platform]["needs_sync"] = bool(problem)
+            if platform == "weibo" and not problem:
+                result[platform]["unverified"] = not bool(info.get("verified"))
     return result
 
 
@@ -2990,9 +3099,8 @@ def load_saved_platform_cookies(platform: str):
                 "尚未导入该平台的内置/同步登录态。请点击「应用内窗口登录」或「Edge/Chrome 插件」同步，也可点击「手动导入」。",
                 69,
             )
-    loaded = http.cookiejar.MozillaCookieJar(str(cookie_path))
     try:
-        loaded.load(ignore_discard=True, ignore_expires=True)
+        loaded = read_platform_cookie_file(cookie_path)
     except (OSError, http.cookiejar.LoadError) as exc:
         raise ArchiveError("cookie_import_failed", "已保存的 Cookie 文件损坏或无法读取，请重新导入。", 69) from exc
     filtered = _new_cookie_jar()
@@ -3035,7 +3143,15 @@ def _save_partitioned_xhs_cookies(xhs_jar, rednote_jar, root: Path, *, source: s
     return saved_total, counts
 
 
-def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, source_browser: str = "builtin", async_resume: bool = False) -> dict:
+def save_webview_cookies(
+    platform: str,
+    raw_cookies: list[dict],
+    root: Path,
+    *,
+    source_browser: str = "builtin",
+    async_resume: bool = False,
+    mobile_sync: bool = False,
+) -> dict:
     from email.utils import parsedate_to_datetime
     domains = PLATFORM_COOKIE_DOMAINS.get(platform)
     if not domains or platform not in COOKIE_PLATFORMS:
@@ -3050,17 +3166,27 @@ def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, 
         path = str(item.get("path") or "/") or "/"
         expires = None
         raw_exp = item.get("expires")
-        if isinstance(raw_exp, (int, float)) and raw_exp > 0:
+        if isinstance(raw_exp, (int, float)) and raw_exp > 86400:
             expires = int(raw_exp)
         elif isinstance(raw_exp, str) and raw_exp.strip():
+            exp_text = raw_exp.strip()
+            dt = None
             try:
-                dt = parsedate_to_datetime(raw_exp.strip())
-                ts = int(dt.timestamp())
-                if ts > 86400:
-                    expires = ts
+                dt = parsedate_to_datetime(exp_text)
             except (TypeError, ValueError, OSError):
-                expires = None
-        return _make_cookie(
+                try:
+                    iso_text = exp_text[:-1] + "+00:00" if exp_text.endswith("Z") else exp_text
+                    dt = datetime.fromisoformat(iso_text)
+                except (TypeError, ValueError, OSError):
+                    dt = None
+            if dt is not None:
+                try:
+                    ts = int(dt.timestamp())
+                    if ts > 86400:
+                        expires = ts
+                except (TypeError, ValueError, OSError):
+                    expires = None
+        cookie = _make_cookie(
             name,
             value,
             domain,
@@ -3068,7 +3194,10 @@ def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, 
             expires=expires,
             secure=bool(item.get("secure", True)),
             httponly=bool(item.get("httponly", False)),
-        ), domain
+        )
+        if item.get("host_only") is True and not cookie.domain_initial_dot:
+            cookie.domain_specified = False
+        return cookie, domain
 
     if platform == "xiaohongshu":
         xhs_jar = _new_cookie_jar()
@@ -3111,6 +3240,12 @@ def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, 
         if cookie is None or not _cookie_matches_platform(domain, domains):
             continue
         filtered.set_cookie(cookie)
+    if mobile_sync:
+        problem = _mobile_cookie_problem(platform, filtered)
+        if problem:
+            raise ArchiveError("mobile_login_context_missing", problem, 69)
+        if platform == "weibo":
+            _confirm_mobile_weibo_login(filtered)
     if not len(filtered):
         msg = (
             "尚未检测到 RedNote（rednote.com）的登录 Cookie。请先打开并登录 rednote.com 后再同步。"
@@ -3119,7 +3254,7 @@ def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, 
         )
         raise ArchiveError("platform_cookies_missing", msg, 69)
     save_platform_cookies(platform, filtered)
-    _record_cookie_meta(platform, source_browser, len(filtered))
+    _record_cookie_meta(platform, source_browser, len(filtered), verified=mobile_sync and platform == "weibo")
     if async_resume:
         threading.Thread(
             target=_resume_waiting_jobs_for_platform,
@@ -3311,7 +3446,10 @@ def save_platform_cookies(platform: str, jar) -> None:
     os.close(descriptor)
     temporary = Path(name)
     try:
-        jar.save(filename=str(temporary), ignore_discard=True, ignore_expires=True)
+        saved = http.cookiejar.MozillaCookieJar(str(temporary))
+        for cookie in jar:
+            saved.set_cookie(cookie)
+        saved.save(ignore_discard=True, ignore_expires=True)
         os.chmod(temporary, 0o600)
         os.replace(temporary, target)
     finally:
@@ -3439,35 +3577,81 @@ def resume_job(job_id: str, root: Path) -> dict:
     return {"ok": manifest.get("status") != "failed", "job_id": job_id, "status": manifest["status"], "platform": manifest.get("platform")}
 
 
-def resolve_transparent_core_url(url: str, platform: str) -> str:
-    host = (_split_url(url).hostname or "").lower()
-    if platform == "bilibili" and host == "b23.tv":
-        exact_hosts, suffixes = {"b23.tv", "bilibili.com"}, (".bilibili.com",)
-    elif platform == "xiaohongshu" and host in XHS_SHORT_HOSTS:
-        exact_hosts, suffixes = XHS_SHORT_HOSTS | XHS_WEB_HOSTS, (".xiaohongshu.com", ".rednote.com")
-    elif platform == "douyin" and host == "v.douyin.com":
-        exact_hosts, suffixes = {"v.douyin.com", "douyin.com"}, (".douyin.com", ".iesdouyin.com")
-    else:
-        return url
+class ShareDestination(Exception):
+    def __init__(self, url: str):
+        self.url = url
+
+
+def _share_destination(url: str, platform: str) -> str | None:
     try:
-        _, _, final_url = fetch_limited(url, exact_hosts=exact_hosts, suffixes=suffixes, max_bytes=8 * 1024 * 1024)
-        return final_url
+        normalized, detected = submission_url(url)
     except ArchiveError:
-        if platform != "bilibili":
-            raise
-        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        try:
-            with build_opener(SafeRedirectHandler(exact_hosts, suffixes)).open(request, timeout=operation_wait(25)) as response:
-                return response.geturl()
-        except HTTPError as exc:
-            final_url = exc.geturl()
-            parsed = _split_url(final_url)
-            host = (parsed.hostname or "").lower()
-            if host_allowed(host, exact_hosts, suffixes) and re.search(r"/video/BV[0-9A-Za-z]{10}", parsed.path):
-                return final_url
-            raise ArchiveError("fetch_failed", f"下载失败：{exc}", 69) from exc
-        except (URLError, TimeoutError, ValueError) as exc:
-            raise ArchiveError("fetch_failed", f"下载失败：{exc}", 69) from exc
+        return None
+    parsed = _split_url(normalized)
+    if detected != platform or parsed.hostname in SHARE_SHORT_HOSTS[platform]:
+        return None
+    if is_creator_profile_url(normalized, platform) or re.search(WORK_ID_PATTERNS[platform], parsed.path):
+        return normalized
+    return None
+
+
+def resolve_transparent_core_url(url: str, platform: str) -> str:
+    short_hosts = SHARE_SHORT_HOSTS.get(platform)
+    if not short_hosts or (_split_url(url).hostname or "").lower() not in short_hosts:
+        return url
+    roots = {
+        "bilibili": {"bilibili.com"},
+        "xiaohongshu": XHS_WEB_HOSTS,
+        "douyin": DOUYIN_WEB_HOSTS,
+        "weibo": {"weibo.com", "weibo.cn"},
+        "x": {"x.com", "twitter.com"},
+    }[platform]
+
+    class ShareRedirectHandler(SafeRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+            resolved = urljoin(req.full_url, newurl)
+            parsed = _split_url(resolved)
+            if parsed.scheme == "http":
+                host = (parsed.hostname or "").rstrip(".").lower()
+                if host_allowed(host, self.exact_hosts, self.suffixes):
+                    resolved = urlunsplit(("https", parsed.netloc.lower(), parsed.path or "/", parsed.query, ""))
+            request = super().redirect_request(req, fp, code, msg, headers, resolved)
+            if request:
+                destination = _share_destination(request.full_url, platform)
+                if destination:
+                    raise ShareDestination(destination)
+            return request
+
+    checked = validate_https_url(url, short_hosts)
+    assert_public_dns(_split_url(checked).hostname or "")
+    redirect = ShareRedirectHandler(short_hosts | roots, tuple("." + root for root in sorted(roots)))
+    request = Request(checked, headers={"User-Agent": DOUYIN_USER_AGENT})
+    try:
+        with build_opener(redirect).open(request, timeout=operation_wait(15)) as response:
+            destination = _share_destination(response.geturl(), platform)
+            if destination:
+                return destination
+            if hasattr(response, "read"):
+                raw_snippet = response.read(64 * 1024)
+                snippet = html.unescape(raw_snippet.decode("utf-8", errors="replace")).replace(r"\/", "/")
+                for match in SHARED_LINK_RE.finditer(snippet):
+                    cand = match.group().rstrip(".,!?;:)]}」』…")
+                    if cand.startswith("http://"):
+                        cp = _split_url(cand)
+                        ch = (cp.hostname or "").rstrip(".").lower()
+                        if host_allowed(ch, roots, tuple("." + root for root in sorted(roots))):
+                            cand = urlunsplit(("https", cp.netloc.lower(), cp.path or "/", cp.query, ""))
+                    destination = _share_destination(cand, platform)
+                    if destination:
+                        return destination
+    except ShareDestination as result:
+        return result.url
+    except HTTPError as error:
+        if error.code not in {404, 410}:
+            raise ArchiveError("share_http_error", f"分享短链返回 HTTP {error.code}，请稍后重试。", 69) from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise ArchiveError("share_network_error", "连接平台分享短链失败，请检查网络后重试。", 69) from error
+    raise ArchiveError("share_target_missing", "这个分享短链未返回可用的作者或作品链接。请在平台内重新分享。", 69)
 
 
 def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, use_cookies=True) -> tuple[dict, Path]:
@@ -4546,9 +4730,8 @@ def _bili_load_cookie_jar(cookie_jar=None, *, guest_only: bool = False):
         return cookie_jar, _bili_has_login_cookie(cookie_jar)
     jar_path = platform_cookie_jar("bilibili")
     if jar_path.is_file():
-        jar = http.cookiejar.MozillaCookieJar(str(jar_path))
         try:
-            jar.load(ignore_discard=True, ignore_expires=True)
+            jar = read_platform_cookie_file(jar_path)
             return jar, _bili_has_login_cookie(jar)
         except (OSError, http.cookiejar.LoadError):
             pass
@@ -5301,11 +5484,10 @@ def douyin_api_request(endpoint: str, query: dict, jar, referer: str) -> Request
     from urllib.parse import quote
     if urlsplit(endpoint).hostname != "www.douyin.com":
         raise ArchiveError("invalid_endpoint", "抖音会话仅能发送到抖音 API。", 69)
-    values = {c.name: c.value for c in jar
-              if c.domain.lstrip(".") in {"douyin.com", "www.douyin.com"} and not c.is_expired()}
+    values = _request_cookie_values(jar, endpoint)
     uifid = values.get("UIFID") or values.get("UIFID_TEMP")
     if not uifid:
-        raise ArchiveError("reauthentication_required", "抖音登录态缺少有效 UIFID，请重新登录抖音并导入 Cookie。", 69)
+        raise ArchiveError("reauthentication_required", "抖音登录态缺少有效 UIFID，请重新登录抖音并同步 Cookie。", 69)
     params = {k: str(v) for k, v in query.items() if k not in {"uifid", "timestamp", "x-secsdk-web-signature"}}
     timestamp = str(int(time.time()))
     params.update(uifid=uifid, timestamp=timestamp)
@@ -5383,9 +5565,8 @@ def douyin_creator_inventory(url: str, *, cookie_jar=None, include_profile=True,
         cookie_path = platform_cookie_jar("douyin")
         if not cookie_path.is_file():
             raise ArchiveError("reauthentication_required", "请先在所选浏览器登录抖音。", 69)
-        jar = http.cookiejar.MozillaCookieJar(str(cookie_path))
         try:
-            jar.load(ignore_discard=True, ignore_expires=True)
+            jar = read_platform_cookie_file(cookie_path)
         except (OSError, http.cookiejar.LoadError) as exc:
             raise ArchiveError("reauthentication_required", "抖音会话缓存无法读取，请重新导入。", 69) from exc
     opener = build_opener(HTTPCookieProcessor(jar))
@@ -6961,9 +7142,8 @@ def xiaohongshu_creator_inventory(url: str, browser: str | None = None, *, inclu
     cookie_path = platform_cookie_jar("xiaohongshu")
     if not cookie_path.is_file():
         raise ArchiveError("reauthentication_required", "请先导入持久小红书 Cookie。", 69)
-    jar = http.cookiejar.MozillaCookieJar(str(cookie_path))
     try:
-        jar.load(ignore_discard=True, ignore_expires=True)
+        jar = read_platform_cookie_file(cookie_path)
     except (OSError, http.cookiejar.LoadError) as exc:
         raise ArchiveError("reauthentication_required", "小红书 Cookie 无法读取，请重新导入。", 69) from exc
     request = Request(
@@ -7211,10 +7391,9 @@ def _weibo_load_cookie_jar(cookie_jar=None):
     jar_path = platform_cookie_jar("weibo")
     if not jar_path.is_file():
         raise ArchiveError("reauthentication_required", "需要登录微博并导入浏览器 Cookie 后才能盘点或下载。", 69)
-    jar = http.cookiejar.MozillaCookieJar(str(jar_path))
     try:
-        jar.load(ignore_discard=True, ignore_expires=True)
-    except Exception as exc:
+        jar = read_platform_cookie_file(jar_path)
+    except (OSError, http.cookiejar.LoadError) as exc:
         raise ArchiveError("reauthentication_required", "已保存的微博 Cookie 无法读取，请重新导入浏览器 Cookie。", 69) from exc
     if not len(jar):
         raise ArchiveError("reauthentication_required", "已保存的微博 Cookie 为空，请重新导入浏览器 Cookie。", 69)
@@ -7223,9 +7402,40 @@ def _weibo_load_cookie_jar(cookie_jar=None):
 
 def _weibo_opener(cookie_jar=None):
     jar = _weibo_load_cookie_jar(cookie_jar)
-    xsrf = next((c.value for c in jar if c.name == "XSRF-TOKEN"), "")
+    xsrf = _request_cookie_values(jar, "https://weibo.com/ajax/profile/info").get("XSRF-TOKEN", "")
     opener = build_opener(HTTPCookieProcessor(jar), SafeRedirectHandler(WEIBO_WEB_HOSTS, (".weibo.com", ".weibo.cn", ".sina.com.cn")))
     return opener, jar, xsrf
+
+
+def _confirm_mobile_weibo_login(jar):
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": DOUYIN_USER_AGENT,
+        "Referer": "https://weibo.com/",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    xsrf = _request_cookie_values(jar, _WEIBO_SESSION_URL).get("XSRF-TOKEN")
+    if xsrf:
+        headers["X-XSRF-TOKEN"] = xsrf
+    opener = build_opener(HTTPCookieProcessor(jar), SafeRedirectHandler({"weibo.com"}, ()))
+    try:
+        with opener.open(Request(_WEIBO_SESSION_URL, headers=headers), timeout=8) as response:
+            payload = json.loads(read_limited_response(response, 256 * 1024))
+    except HTTPError as error:
+        if error.code in {401, 403}:
+            raise ArchiveError("mobile_login_context_missing", "微博主站未通过登录校验。请确认网页已登录后重新同步。", 69) from error
+        raise ArchiveError("mobile_login_check_failed", "微博主站暂时无法验证登录状态，请稍后再同步。", 69) from error
+    except ArchiveError as error:
+        if error.code == "host_not_allowed":
+            raise ArchiveError("mobile_login_context_missing", "微博主站转到了登录页。请先在应用内完成登录。", 69) from error
+        raise
+    except (OSError, ValueError) as error:
+        raise ArchiveError("mobile_login_check_failed", "微博主站暂时无法验证登录状态，请检查网络后再同步。", 69) from error
+    if isinstance(payload, dict) and payload.get("ok") == 1 and isinstance(payload.get("data"), dict):
+        state = payload["data"]
+        if state.get("login") in (True, "1", "true") or (state.get("login") is None and state.get("uid")):
+            return
+    raise ArchiveError("mobile_login_context_missing", "微博主站仍显示未登录。请在网页完成登录后再同步。", 69)
 
 
 def _weibo_api_get(opener, xsrf: str, url: str, referer: str, label: str) -> dict:
@@ -8696,9 +8906,8 @@ def fetch_douyin_aweme_detail(manifest: dict, *, cookie_jar=None) -> dict:
         cookie_path = platform_cookie_jar("douyin")
         if not cookie_path.is_file():
             raise ArchiveError("reauthentication_required", "请先导入持久抖音 Cookie。", 69)
-        jar = http.cookiejar.MozillaCookieJar(str(cookie_path))
         try:
-            jar.load(ignore_discard=True, ignore_expires=True)
+            jar = read_platform_cookie_file(cookie_path)
         except (OSError, http.cookiejar.LoadError) as exc:
             raise ArchiveError("reauthentication_required", "抖音 Cookie 无法读取，请重新导入。", 69) from exc
     query = {
@@ -9429,9 +9638,8 @@ def _x_load_cookie_jar(cookie_jar=None):
             "未读取到 X 的登录态。请先在所选浏览器登录 x.com，再重新盘点或点击「导入浏览器 Cookie」。",
             69,
         )
-    jar = http.cookiejar.MozillaCookieJar(str(jar_path))
     try:
-        jar.load(ignore_discard=True, ignore_expires=True)
+        jar = read_platform_cookie_file(jar_path)
     except (OSError, http.cookiejar.LoadError) as exc:
         raise ArchiveError("reauthentication_required", "X Cookie 文件损坏，请重新导入。", 69) from exc
     return jar

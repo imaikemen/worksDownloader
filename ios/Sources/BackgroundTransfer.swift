@@ -25,15 +25,59 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate {
 
     func keepWorking() {
         DispatchQueue.main.async {
-            UIApplication.shared.isIdleTimerDisabled = true
-            if self.bgTaskId == .invalid {
-                self.bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "WorksDownloaderTransfer") { [weak self] in
-                    self?.endBackgroundTask()
-                }
+            if UIApplication.shared.applicationState == .active {
+                UIApplication.shared.isIdleTimerDisabled = true
             }
             if self.idleWatcher == nil {
                 self.idleWatcher = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
                     self?.pollBusyState()
+                }
+            }
+        }
+    }
+
+    func applicationDidEnterBackground() {
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = false
+            self.idleWatcher?.invalidate()
+            self.idleWatcher = nil
+            // Acquire a fresh background assertion only while actually entering background,
+            // and always release it promptly before iOS watchdog expiration.
+            self.endBackgroundTask()
+            self.bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "WorksDownloaderBackground") { [weak self] in
+                DispatchQueue.global(qos: .utility).async {
+                    PythonRunner.shared().onEnterBackground()
+                }
+                self?.endBackgroundTask()
+            }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let busy = PythonRunner.shared().isBusy() || PhotosAndStorage.shared.isExporting
+                if !busy {
+                    // When idle, release Python garbage & idle sockets immediately, then end the
+                    // background task cleanly so iOS suspends the process instead of killing it.
+                    PythonRunner.shared().onEnterBackground()
+                    DispatchQueue.main.async {
+                        self?.endBackgroundTask()
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    guard let self = self, self.bgTaskId != .invalid else { return }
+                    self.idleWatcher = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+                        self?.pollBusyState()
+                    }
+                }
+            }
+        }
+    }
+
+    func applicationWillEnterForeground() {
+        DispatchQueue.main.async {
+            self.endBackgroundTask()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let busy = PythonRunner.shared().isBusy() || PhotosAndStorage.shared.isExporting
+                if busy {
+                    self?.keepWorking()
                 }
             }
         }
@@ -47,16 +91,30 @@ final class BackgroundTransfer: NSObject, URLSessionDownloadDelegate {
                     self.idleWatcher?.invalidate()
                     self.idleWatcher = nil
                     UIApplication.shared.isIdleTimerDisabled = false
-                    self.endBackgroundTask()
+                    if UIApplication.shared.applicationState == .background {
+                        DispatchQueue.global(qos: .utility).async { [weak self] in
+                            PythonRunner.shared().onEnterBackground()
+                            self?.endBackgroundTask()
+                        }
+                    } else {
+                        self.endBackgroundTask()
+                    }
                 }
             }
         }
     }
 
     private func endBackgroundTask() {
-        if bgTaskId != .invalid {
-            UIApplication.shared.endBackgroundTask(bgTaskId)
-            bgTaskId = .invalid
+        let end = {
+            if self.bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(self.bgTaskId)
+                self.bgTaskId = .invalid
+            }
+        }
+        if Thread.isMainThread {
+            end()
+        } else {
+            DispatchQueue.main.async(execute: end)
         }
     }
 

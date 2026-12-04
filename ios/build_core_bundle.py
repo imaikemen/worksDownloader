@@ -72,10 +72,18 @@ def _adapt_mobile_index(raw_html: str) -> bytes:
         ("· Android</title>", "· iOS</title>"),
         ("安卓版使用帮助", "iOS 版使用帮助"),
         (">选择文件夹</button>", ">查看保存位置</button>"),
-        ("Chrome 的「桌面版网站」按该站设置", "Safari 可点地址栏左侧「请求桌面网站」"),
-        ("系统的「下载／作品下载助手」，可用「选择文件夹」更改位置", "系统「文件」App 的「我的 iPhone → WorksDownloader」，点「查看保存位置」可直接打开"),
+        ("点「登录工具」中的「同步登录」", "点顶部「同步登录」（左上角「‹ 返回」可随时退出登录页）"),
+        ("Chrome 的「桌面版网站」按该站设置",
+         "推荐优先使用「应用内登录」（自动电脑版且支持一键同步）；内置 Safari 视图中可点「请求桌面网站」"),
+        ("系统的「下载／作品下载助手」，可用「选择文件夹」更改位置",
+         "系统「文件」App 的「我的 iPhone → WorksDownloader」，点「查看保存位置」可直接打开"),
         ("网页若显示手机版，可在 Chrome 的「⋮」菜单为该站开启「桌面版网站」。Chrome 的登录态由浏览器独立保存。",
-         "网页若显示手机版，可在 Safari 地址栏左侧切换「请求桌面网站」。Safari 的登录态由浏览器独立保存。"),
+         "建议优先使用「应用内登录」（自动电脑版网页、不会跳出第三方 App 且支持一键同步）。使用「默认浏览器打开」时会在应用内 Safari 打开网页，如需桌面版可在地址栏切换「请求桌面网站」。"),
+        ("  throw lastErr;\n}",
+         "  if (lastErr && /load failed|failed to fetch|networkerror/i.test(String(lastErr.message || lastErr))) {\n"
+         "    throw new Error('本地服务连接短暂中断（可能因切换后台所致），请稍等 1 秒后重试。');\n"
+         "  }\n"
+         "  throw lastErr;\n}"),
     )
     adapted = raw_html
     for old, new in replacements:
@@ -85,7 +93,8 @@ def _adapt_mobile_index(raw_html: str) -> bytes:
         "  body.android header.app,header.app{padding-top:calc(14px + env(safe-area-inset-top, 0px)) !important;"
         "padding-left:calc(14px + env(safe-area-inset-left, 0px)) !important;"
         "padding-right:calc(14px + env(safe-area-inset-right, 0px)) !important}\n"
-        "  .container{padding-bottom:calc(80px + env(safe-area-inset-bottom, 0px)) !important}\n"
+        "  body.android .toast,.toast{top:calc(14px + env(safe-area-inset-top, 0px)) !important}\n"
+        "  .container{padding-bottom:calc(96px + env(safe-area-inset-bottom, 0px)) !important}\n"
         "</style>"
     )
     if "</style>" in adapted:

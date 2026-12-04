@@ -61,6 +61,7 @@ targets:
       - sdk: CoreMedia.framework
       - sdk: ImageIO.framework
       - sdk: Photos.framework
+      - sdk: SafariServices.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: WebKit.framework
     postBuildScripts:

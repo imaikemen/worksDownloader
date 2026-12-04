@@ -349,18 +349,135 @@ class FivePlatformAndWorksIosServerTests(unittest.TestCase):
             st_login, login_data = req("POST", "/api/builtin-login/open", body={"platform": "xiaohongshu", "site": "rednote"})
             self.assertEqual(st_login, 200)
             self.assertEqual(login_data["platform"], "rednote")
+            self.assertIn("rednote.com/login", login_data["url"])
+            st_wb, wb_data = req("POST", "/api/builtin-login/open", body={"platform": "weibo"})
+            self.assertEqual(st_wb, 200)
+            self.assertIn("passport.weibo.com/sso/signin", wb_data["url"])
             st_browser, browser_data = req("POST", "/api/android/browser-login", body={"platform": "douyin"})
             self.assertEqual(st_browser, 200)
             self.assertEqual(browser_data["platform"], "douyin")
+            self.assertIn("douyin.com/jingxuan", browser_data["url"])
             self.assertEqual(req("POST", "/api/exit", body={})[0], 200)
 
-            # 6. Desktop-only endpoints blocked
+            # 6. Loopback liveness ping, server revival after simulated socket revocation, and background GC
+            st_ping, ping_data = req("GET", "/__ios_ping", cookie=None)
+            self.assertEqual(st_ping, 200)
+            self.assertTrue(ping_data["ok"])
+            alive = json.loads(works_ios.ensure_server_alive())
+            self.assertTrue(alive["ok"])
+            self.assertFalse(alive["restarted"])
+
+            # Simulate iOS suspending and revoking the listening socket
+            old_srv = works_ios._SERVER
+            old_srv.shutdown()
+            old_srv.server_close()
+            revived = json.loads(works_ios.ensure_server_alive())
+            self.assertTrue(revived["ok"])
+            self.assertTrue(revived["restarted"])
+            revived_parsed = urlsplit(revived["url"])
+            c_ping = http.client.HTTPConnection(revived_parsed.hostname, revived_parsed.port, timeout=5)
+            try:
+                c_ping.request("GET", "/__ios_ping", headers={"Host": f"127.0.0.1:{revived_parsed.port}"})
+                self.assertEqual(c_ping.getresponse().status, 200)
+            finally:
+                c_ping.close()
+            works_ios.on_enter_background()
+
+            # 7. Desktop-only endpoints blocked
             self.assertEqual(req("GET", "/api/browse_folder")[0], 404)
             self.assertEqual(req("POST", "/api/archive_root", body={})[0], 404)
 
             bridge_ops = [op for ch, op, _ in self.calls if ch == "bridge"]
             for expected_op in ("storage_status", "offer_clipboard", "export_photos", "open_login", "open_browser_login", "finish_screen"):
                 self.assertIn(expected_op, bridge_ops)
+
+    def test_mobile_share_links_douyin_iesdouyin_and_xhs_profile(self):
+        # 1. Share copy text extraction (Douyin + Xiaohongshu mobile share text)
+        self.assertEqual(
+            CORE.shared_submission_url("2- 长按复制，查看TA的更多作品。 https://v.douyin.com/7jIr8yDIkbo/ 2@8.com"),
+            ("https://v.douyin.com/7jIr8yDIkbo/", "douyin"),
+        )
+        self.assertEqual(
+            CORE.shared_submission_url("小红书号：123456 快来小红书看看TA吧！ http://xhslink.com/m/SampleUser123，复制本条信息"),
+            ("https://xhslink.com/m/SampleUser123", "xiaohongshu"),
+        )
+
+        # 2. Direct 302 capture without requesting landing page (including iesdouyin.com & http->https upgrade)
+        cases = [
+            ("https://v.douyin.com/7jIr8yDIkbo/", "https://www.iesdouyin.com/share/user/MS4wDemo?sec_uid=MS4wDemo",
+             "https://www.douyin.com/user/MS4wDemo", True),
+            ("https://v.douyin.com/Test/", "https://www.iesdouyin.com/share/video/7400000000000000001/",
+             "https://www.douyin.com/video/7400000000000000001", False),
+            ("https://v.douyin.com/Test/", "https://www.iesdouyin.com/share/slides/7400000000000000002/",
+             "https://www.douyin.com/note/7400000000000000002", False),
+            ("https://xhslink.com/m/SampleUser",
+             "http://m.xiaohongshu.com/user/profile/64a000000000000000000001?xsec_token=tok&xsec_source=app_share",
+             "https://www.xiaohongshu.com/user/profile/64a000000000000000000001?xsec_token=tok&xsec_source=app_share", True),
+            ("https://xhslink.com/a/SampleNote",
+             "https://www.xiaohongshu.com/user/profile/64a000000000000000000001/64a000000000000000000002?xsec_token=tok",
+             "https://www.xiaohongshu.com/explore/64a000000000000000000002?xsec_token=tok", False),
+            ("https://xhslink.com/m/H5User",
+             "https://www.xiaohongshu.com/h5/user/profile/64a000000000000000000001?xsec_token=tok",
+             "https://www.xiaohongshu.com/user/profile/64a000000000000000000001?xsec_token=tok", True),
+            ("https://t.cn/Test", "http://m.weibo.cn/profile/1700001",
+             "https://weibo.com/u/1700001", True),
+            ("https://b23.tv/Test", "https://m.bilibili.com/space/1700001",
+             "https://space.bilibili.com/1700001/video", True),
+            ("https://t.co/Test", "https://mobile.twitter.com/example_user/status/1770000001",
+             "https://x.com/example_user/status/1770000001", False),
+        ]
+        for short, location, expected, creator in cases:
+            with self.subTest(short=short, location=location):
+                _, platform = CORE.submission_url(short)
+                case = self
+
+                def opening(handler):
+                    class Opener:
+                        def open(self, request, timeout):
+                            handler.redirect_request(request, None, 302, "Found", {}, location)
+                            case.fail("Short link must stop at 302 destination without fetching landing page")
+                    return Opener()
+
+                with patch.object(CORE, "assert_public_dns"), patch.object(CORE, "build_opener", side_effect=opening):
+                    resolved = CORE.resolve_transparent_core_url(short, platform)
+                self.assertEqual(resolved, expected)
+                self.assertEqual(CORE.is_creator_profile_url(resolved, platform), creator)
+
+    def test_ios_mobile_sync_cookie_validation_and_expiry_formats(self):
+        data_root = Path(self.tmp.name) / "cookie-state"
+        with patch.object(CORE, "local_data_root", return_value=data_root), \
+                patch.dict(os.environ, {"WORKS_IOS": "1"}):
+            # Missing UIFID must trigger mobile_login_context_missing so LoginViewController lands on /user/self
+            with self.assertRaises(CORE.ArchiveError) as err:
+                CORE.save_webview_cookies(
+                    "douyin",
+                    [{"name": "sessionid", "value": "abc", "domain": ".douyin.com", "path": "/", "secure": True, "httponly": True}],
+                    data_root,
+                    mobile_sync=True,
+                )
+            self.assertEqual(err.exception.code, "mobile_login_context_missing")
+
+            # Valid Unix timestamp AND ISO-8601 expiry should both be preserved (not 0/expired)
+            saved = CORE.save_webview_cookies(
+                "douyin",
+                [
+                    {"name": "sessionid", "value": "abc", "domain": ".douyin.com", "path": "/", "secure": True, "httponly": True, "expires": 1893456000},
+                    {"name": "UIFID", "value": "uifid-val", "domain": "www.douyin.com", "host_only": True, "path": "/aweme/v1/web/", "secure": True, "httponly": True, "expires": "2030-01-01T00:00:00Z"},
+                ],
+                data_root,
+                mobile_sync=True,
+            )
+            self.assertTrue(saved["ok"])
+            jar = CORE.load_saved_platform_cookies("douyin")
+            vals = CORE._request_cookie_values(jar, CORE._DOUYIN_INVENTORY_URL)
+            self.assertEqual(vals["UIFID"], "uifid-val")
+            self.assertEqual(vals["sessionid"], "abc")
+            for c in jar:
+                self.assertIsNotNone(c.expires)
+                self.assertGreater(c.expires, 1800000000)
+            summary = CORE.cookie_status_summary()["douyin"]
+            self.assertTrue(summary["has_session"])
+            self.assertFalse(summary["needs_sync"])
 
     def test_real_works_core_zip_bundle_contents_and_unpack_boot(self):
         bundle = PROJECT / "ios" / "generated" / "works-core.zip"
@@ -398,6 +515,8 @@ class FivePlatformAndWorksIosServerTests(unittest.TestCase):
         html_text = (unpacked / "index.html").read_text(encoding="utf-8")
         self.assertIn("· iOS</title>", html_text)
         self.assertIn("applySharedLink", html_text)
+        self.assertIn("body.android .toast,.toast{top:calc(14px + env(safe-area-inset-top", html_text)
+        self.assertIn("本地服务连接短暂中断", html_text)
 
 
 if __name__ == "__main__":

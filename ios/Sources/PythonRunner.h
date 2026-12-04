@@ -20,6 +20,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Invoke ``works_ios.busy()``.
 - (BOOL)isBusy;
 
+/// Probe local 127.0.0.1 HTTP server after foreground resume and rebind if iOS suspended the socket.
+- (nullable NSDictionary<NSString *, id> *)ensureServerAlive;
+
+/// Release idle keep-alive sockets and run Python GC before iOS suspension / on memory warning.
+- (void)onEnterBackground;
+
 /// Invoke ``works_ios.stop()``.
 - (void)stopEngine;
 

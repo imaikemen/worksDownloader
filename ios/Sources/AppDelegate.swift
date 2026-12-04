@@ -19,7 +19,18 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        BackgroundTransfer.shared.applicationDidEnterBackground()
+    }
+
     func applicationWillEnterForeground(_ application: UIApplication) {
+        BackgroundTransfer.shared.applicationWillEnterForeground()
         mainController?.handleReturnToForeground()
+    }
+
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        DispatchQueue.global(qos: .utility).async {
+            PythonRunner.shared().onEnterBackground()
+        }
     }
 }

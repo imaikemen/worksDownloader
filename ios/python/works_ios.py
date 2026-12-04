@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import gc
 from hashlib import file_digest
 import html as html_lib
 from http.cookies import CookieError, SimpleCookie
@@ -29,6 +30,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sys
 import threading
 from typing import Any, Callable
@@ -38,6 +40,10 @@ from zipfile import ZipFile
 _LOCK = threading.Lock()
 _CONNECTION: str | None = None
 _SERVER: ThreadingHTTPServer | None = None
+_SERVER_THREAD: threading.Thread | None = None
+_HANDLER_CLS: type | None = None
+_ACTIVE_TOKEN: str = ""
+_ACTIVE_PORT: int = 0
 _COMPONENT_ERROR = ""
 _BRIDGE_SINGLETON: "IOSBridge | None" = None
 _C_DISPATCH_OVERRIDE: Callable[[str, str, str], dict[str, Any]] | None = None
@@ -367,8 +373,43 @@ def configure_runtime(bundle: str | Path, state_path: str | Path, archive_path: 
     return code
 
 
+class _IOSHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _serve_resilient(srv: ThreadingHTTPServer) -> None:
+    """Serve until explicitly closed; survive transient iOS suspend/resume socket errors."""
+    while _SERVER is srv:
+        try:
+            srv.serve_forever(poll_interval=0.5)
+            break
+        except OSError as exc:
+            if _SERVER is not srv:
+                break
+            logging.warning("iOS local HTTP server socket interrupted: %s", exc)
+            break
+        except Exception:
+            logging.exception("Unexpected error in iOS local HTTP server loop")
+            break
+
+
+def _probe_local_server(port: int) -> bool:
+    if port <= 0:
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.4) as sock:
+            sock.settimeout(0.4)
+            req = f"GET /__ios_ping HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            sock.sendall(req.encode("ascii"))
+            head = sock.recv(128)
+            return b"200" in head
+    except OSError:
+        return False
+
+
 def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) -> str:
-    global _CONNECTION, _SERVER
+    global _CONNECTION, _SERVER, _SERVER_THREAD, _HANDLER_CLS, _ACTIVE_TOKEN, _ACTIVE_PORT
     with _LOCK:
         if _CONNECTION:
             return _CONNECTION
@@ -376,6 +417,7 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
         import server  # type: ignore[import-not-found]
 
         token = secrets.token_urlsafe(32)
+        _ACTIVE_TOKEN = token
 
         class IOSHandler(server.Handler):
             def _extract_cookie_token(self) -> str:
@@ -411,6 +453,11 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
             def do_GET(self):
                 parsed_req = urlsplit(self.path)
                 path = parsed_req.path
+                if path == "/__ios_ping":
+                    host = f"127.0.0.1:{self.server.server_port}"
+                    if self.headers.get("Host") != host:
+                        return self._send_json({"ok": False, "reason": "host_mismatch"}, 403)
+                    return self._send_json({"ok": True})
                 if path == "/__ios_auth":
                     host = f"127.0.0.1:{self.server.server_port}"
                     if self.headers.get("Host") != host:
@@ -484,7 +531,8 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
                     site = str(data.get("site") or "").strip().lower()
                     if platform not in server.engine.COOKIE_PLATFORMS:
                         return self._send_json({"ok": False, "error": "当前版本支持抖音、小红书、RedNote、微博、X 与 B站。"}, 400)
-                    info = open_login(platform, site, server._BUILTIN_LOGIN_TARGETS, browser=True)
+                    targets = getattr(server, "_MOBILE_LOGIN_TARGETS", server._BUILTIN_LOGIN_TARGETS)
+                    info = open_login(platform, site, targets, browser=True)
                     return self._send_json({"ok": True, **info})
                 if path == "/api/ios/export-photos":
                     try:
@@ -514,25 +562,105 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
                     bridge().keepWorking()
                 return result
 
-        service = ThreadingHTTPServer(("127.0.0.1", 0), IOSHandler)
-        service.daemon_threads = True
+        _HANDLER_CLS = IOSHandler
+        service = _IOSHTTPServer(("127.0.0.1", 0), IOSHandler)
         server._HTTP_SERVER = service
         server._ACTIVE_PORT = service.server_port
         _SERVER = service
+        _ACTIVE_PORT = service.server_port
         _CONNECTION = json.dumps(
             {"url": f"http://127.0.0.1:{service.server_port}/", "token": token, "cookieName": "works_ios"}
         )
         threading.Thread(target=server.restore_download_history, daemon=True, name="ios-history-import").start()
-        threading.Thread(target=service.serve_forever, daemon=True, name="ios-interface").start()
+        _SERVER_THREAD = threading.Thread(target=_serve_resilient, args=(service,), daemon=True, name="ios-interface")
+        _SERVER_THREAD.start()
         return _CONNECTION
+
+
+def ensure_server_alive() -> str:
+    """Probe the local 127.0.0.1 server after iOS foreground resume and rebind if socket was revoked."""
+    global _CONNECTION, _SERVER, _SERVER_THREAD, _ACTIVE_PORT
+    with _LOCK:
+        if not _ACTIVE_TOKEN or _HANDLER_CLS is None:
+            return json.dumps({"ok": False, "error": "server_not_started"}, ensure_ascii=False)
+        port = _ACTIVE_PORT
+        thread_alive = _SERVER_THREAD is not None and _SERVER_THREAD.is_alive()
+        if thread_alive and _probe_local_server(port):
+            return json.dumps(
+                {
+                    "ok": True,
+                    "restarted": False,
+                    "same_port": True,
+                    "url": f"http://127.0.0.1:{port}/",
+                    "token": _ACTIVE_TOKEN,
+                },
+                ensure_ascii=False,
+            )
+
+        old_srv = _SERVER
+        _SERVER = None
+        if old_srv is not None:
+            try:
+                old_srv.server_close()
+            except Exception:
+                pass
+
+        import server  # type: ignore[import-not-found]
+
+        same_port = True
+        try:
+            new_srv = _IOSHTTPServer(("127.0.0.1", port), _HANDLER_CLS)
+        except OSError:
+            same_port = False
+            new_srv = _IOSHTTPServer(("127.0.0.1", 0), _HANDLER_CLS)
+
+        server._HTTP_SERVER = new_srv
+        server._ACTIVE_PORT = new_srv.server_port
+        _SERVER = new_srv
+        _ACTIVE_PORT = new_srv.server_port
+        _CONNECTION = json.dumps(
+            {"url": f"http://127.0.0.1:{new_srv.server_port}/", "token": _ACTIVE_TOKEN, "cookieName": "works_ios"}
+        )
+        _SERVER_THREAD = threading.Thread(target=_serve_resilient, args=(new_srv,), daemon=True, name="ios-interface")
+        _SERVER_THREAD.start()
+        return json.dumps(
+            {
+                "ok": True,
+                "restarted": True,
+                "same_port": same_port,
+                "url": f"http://127.0.0.1:{new_srv.server_port}/",
+                "token": _ACTIVE_TOKEN,
+            },
+            ensure_ascii=False,
+        )
+
+
+def on_enter_background() -> None:
+    """Release idle keep-alive sockets and collect garbage before iOS suspension."""
+    try:
+        mod = sys.modules.get("core.redbook_native") or sys.modules.get("redbook_native")
+        if mod is not None and hasattr(mod, "get_default_backend"):
+            backend = getattr(mod, "_DEFAULT_BACKEND", None)
+            if backend is not None and hasattr(backend, "close"):
+                try:
+                    backend.close()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    gc.collect()
 
 
 def stop() -> None:
     """Cleanly stop the local HTTP server (used in tests or app termination)."""
-    global _CONNECTION, _SERVER, _COMPONENT_ERROR
+    global _CONNECTION, _SERVER, _SERVER_THREAD, _HANDLER_CLS, _ACTIVE_TOKEN, _ACTIVE_PORT, _COMPONENT_ERROR
     with _LOCK:
         srv = _SERVER
         _SERVER = None
+        _SERVER_THREAD = None
+        _HANDLER_CLS = None
+        _ACTIVE_TOKEN = ""
+        _ACTIVE_PORT = 0
         _CONNECTION = None
         _COMPONENT_ERROR = ""
     if srv is not None:

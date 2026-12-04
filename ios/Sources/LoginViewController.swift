@@ -1,23 +1,26 @@
 import UIKit
 import WebKit
 
-/// Full-screen desktop-mode login WebView matching Android's ``LoginActivity``
-/// and ``LoginCookies``, using ``WKHTTPCookieStore.getAllCookies`` for clean
-/// HttpOnly cookie capture across all 5 supported platforms (+ RedNote).
-final class LoginViewController: UIViewController, WKNavigationDelegate {
+/// Full-screen desktop-mode login WebView with a dedicated native top toolbar,
+/// strict anti-app-jump / Universal Link isolation, non-modal toast notifications,
+/// and ``WKHTTPCookieStore.getAllCookies`` HttpOnly cookie capture.
+final class LoginViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
     private static let rednoteRedirectMessage =
         "RedNote 将当前页面转到了小红书国内站。同步国内账号时，请返回并选择「小红书（国内）」。"
 
     private static let desktopUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
+    private static let allowedSchemes: Set<String> = ["http", "https", "about", "blob", "data"]
+
     private static let platformHosts: [String: [String]] = [
-        "douyin": ["www.douyin.com", "douyin.com", "sso.douyin.com"],
-        "xiaohongshu": ["www.xiaohongshu.com", "xiaohongshu.com", "edith.xiaohongshu.com"],
+        "douyin": ["www.douyin.com", "douyin.com", "sso.douyin.com", "iesdouyin.com"],
+        "xiaohongshu": ["www.xiaohongshu.com", "xiaohongshu.com", "edith.xiaohongshu.com", "passport.xiaohongshu.com"],
         "rednote": ["www.rednote.com", "rednote.com", "api.rednote.com", "webapi.rednote.com"],
         "weibo": [
             "weibo.com", "www.weibo.com", "passport.weibo.com",
-            "m.weibo.cn", "weibo.cn", "passport.weibo.cn", "login.sina.com.cn",
+            "m.weibo.cn", "weibo.cn", "passport.weibo.cn",
+            "login.sina.com.cn", "sina.com.cn", "passport.sina.cn", "sina.cn",
         ],
         "x": ["x.com", "www.x.com", "twitter.com", "api.x.com"],
         "bilibili": ["www.bilibili.com", "bilibili.com", "passport.bilibili.com", "api.bilibili.com"],
@@ -55,6 +58,33 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
         })();
         """
 
+    private static let antiAppJumpJS = """
+        (() => {
+            try {
+                Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel', configurable: true });
+            } catch {}
+            try {
+                const isCustomScheme = (u) => {
+                    if (typeof u !== 'string') return false;
+                    const trimmed = u.trim();
+                    const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+                    if (!m) return false;
+                    const s = m[1].toLowerCase();
+                    return s !== 'http' && s !== 'https' && s !== 'about' && s !== 'blob' && s !== 'data' && s !== 'javascript';
+                };
+                const origOpen = window.open;
+                window.open = function(url) {
+                    if (isCustomScheme(url)) return null;
+                    if (typeof url === 'string' && /^https?:\\/\\//i.test(url.trim())) {
+                        window.location.href = url.trim();
+                        return window;
+                    }
+                    return origOpen ? origOpen.apply(this, arguments) : null;
+                };
+            } catch {}
+        })();
+        """
+
     private static let openDouyinLoginJS = """
         (() => {
             const visible = node => node && node.getClientRects().length > 0 &&
@@ -78,12 +108,20 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
     private let startURLString: String
     private let onDismiss: () -> Void
 
-    private var webView: WKWebView!
-    private let toolsButton = UIButton(type: .system)
+    private var webView: WKWebView?
+    private let topBar = UIView()
+    private let backButton = UIButton(type: .system)
+    private let titleLabel = UILabel()
+    private let reloadButton = UIButton(type: .system)
+    private let syncButton = UIButton(type: .system)
+    private weak var activeToastView: UIView?
+
     private var douyinLoginOpened = false
     private var warnedMainlandRedirect = false
     private var pendingLandingCheck: (() -> Void)?
     private var pendingLandingHost: String?
+    private var isSyncing = false
+    private var isClosing = false
 
     init(platform: String, pageTitle: String, startURLString: String, onDismiss: @escaping () -> Void) {
         self.platform = platform
@@ -98,6 +136,10 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        teardownWebView()
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -105,90 +147,207 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
         guard let hosts = Self.platformHosts[platform],
               let startURL = URL(string: startURLString),
               isPlatformPage(startURL, hosts: hosts) else {
-            dismiss(animated: true, completion: onDismiss)
+            closeSelf()
             return
         }
 
+        setupTopBar()
+        setupWebView()
+        webView?.load(URLRequest(url: startURL))
+    }
+
+    private func setupTopBar() {
+        topBar.backgroundColor = .secondarySystemBackground
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topBar)
+
+        let divider = UIView()
+        divider.backgroundColor = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(divider)
+
+        var backCfg = UIButton.Configuration.plain()
+        backCfg.title = "‹ 返回"
+        backCfg.baseForegroundColor = .label
+        backCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+        backCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 15, weight: .semibold)
+            return out
+        }
+        backButton.configuration = backCfg
+        backButton.translatesAutoresizingMaskIntoConstraints = false
+        backButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        backButton.addTarget(self, action: #selector(onBackTapped), for: .touchUpInside)
+
+        titleLabel.text = pageTitle.isEmpty ? "电脑版登录" : pageTitle
+        titleLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        titleLabel.textColor = .secondaryLabel
+        titleLabel.textAlignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        var reloadCfg = UIButton.Configuration.plain()
+        reloadCfg.title = "刷新"
+        reloadCfg.baseForegroundColor = .secondaryLabel
+        reloadCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+        reloadCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 14, weight: .medium)
+            return out
+        }
+        reloadButton.configuration = reloadCfg
+        reloadButton.translatesAutoresizingMaskIntoConstraints = false
+        reloadButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        reloadButton.addTarget(self, action: #selector(onReloadTapped), for: .touchUpInside)
+
+        updateSyncButtonAppearance(syncing: false)
+        syncButton.translatesAutoresizingMaskIntoConstraints = false
+        syncButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        syncButton.addTarget(self, action: #selector(onSyncTapped), for: .touchUpInside)
+
+        topBar.addSubview(backButton)
+        topBar.addSubview(titleLabel)
+        topBar.addSubview(reloadButton)
+        topBar.addSubview(syncButton)
+
+        NSLayoutConstraint.activate([
+            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topBar.heightAnchor.constraint(equalToConstant: 46),
+
+            divider.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+            divider.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 1.0 / UIScreen.main.scale),
+
+            backButton.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 6),
+            backButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            syncButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -10),
+            syncButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            reloadButton.trailingAnchor.constraint(equalTo: syncButton.leadingAnchor, constant: -4),
+            reloadButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            titleLabel.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 6),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: reloadButton.leadingAnchor, constant: -6),
+            titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+        ])
+    }
+
+    private func setupWebView() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.defaultWebpagePreferences.preferredContentMode = .desktop
-        let viewportScript = WKUserScript(source: Self.desktopViewportJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        config.allowsInlineMediaPlayback = true
+
+        let viewportScript = WKUserScript(
+            source: Self.desktopViewportJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        let antiJumpScript = WKUserScript(
+            source: Self.antiAppJumpJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
         config.userContentController.addUserScript(viewportScript)
+        config.userContentController.addUserScript(antiJumpScript)
 
-        webView = WKWebView(frame: .zero, configuration: config)
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        webView.customUserAgent = Self.desktopUA
-        webView.navigationDelegate = self
-        view.addSubview(webView)
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.translatesAutoresizingMaskIntoConstraints = false
+        wv.customUserAgent = Self.desktopUA
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        view.addSubview(wv)
 
-        var btnConfig = UIButton.Configuration.filled()
-        btnConfig.title = "登录工具"
-        btnConfig.baseBackgroundColor = UIColor.systemBlue.withAlphaComponent(0.92)
-        btnConfig.baseForegroundColor = .white
-        btnConfig.cornerStyle = .capsule
-        btnConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
-        btnConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        NSLayoutConstraint.activate([
+            wv.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            wv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            wv.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        webView = wv
+    }
+
+    private func teardownWebView() {
+        pendingLandingCheck = nil
+        pendingLandingHost = nil
+        guard let wv = webView else { return }
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.uiDelegate = nil
+        wv.configuration.userContentController.removeAllUserScripts()
+        wv.removeFromSuperview()
+        webView = nil
+    }
+
+    private func updateSyncButtonAppearance(syncing: Bool) {
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = syncing ? "同步中…" : "同步登录"
+        cfg.baseBackgroundColor = syncing ? .systemGray : .systemBlue
+        cfg.baseForegroundColor = .white
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = .systemFont(ofSize: 13, weight: .semibold)
             return out
         }
-        toolsButton.configuration = btnConfig
-        toolsButton.translatesAutoresizingMaskIntoConstraints = false
-        toolsButton.addTarget(self, action: #selector(showLoginTools), for: .touchUpInside)
-        view.addSubview(toolsButton)
-
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            toolsButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            toolsButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 10),
-        ])
-
-        webView.load(URLRequest(url: startURL))
+        syncButton.configuration = cfg
+        syncButton.isEnabled = !syncing
+        // Back button MUST always remain enabled so the user is never trapped.
+        backButton.isEnabled = true
     }
 
-    @objc private func showLoginTools() {
-        let sheet = UIAlertController(title: pageTitle.isEmpty ? "电脑版登录" : pageTitle, message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "同步登录", style: .default) { [weak self] _ in
-            self?.synchronizeLogin()
-        })
-        sheet.addAction(UIAlertAction(title: "刷新网页", style: .default) { [weak self] _ in
-            self?.douyinLoginOpened = false
-            self?.webView.reload()
-        })
-        sheet.addAction(UIAlertAction(title: "返回应用", style: .destructive) { [weak self] _ in
-            self?.closeSelf()
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = toolsButton
-            pop.sourceRect = toolsButton.bounds
-        }
-        present(sheet, animated: true)
+    @objc private func onBackTapped() {
+        closeSelf()
+    }
+
+    @objc private func onReloadTapped() {
+        guard !isClosing else { return }
+        douyinLoginOpened = false
+        webView?.reload()
+    }
+
+    @objc private func onSyncTapped() {
+        guard !isSyncing, !isClosing else { return }
+        synchronizeLogin()
     }
 
     private func closeSelf() {
-        pendingLandingCheck = nil
-        dismiss(animated: true, completion: onDismiss)
+        guard !isClosing else { return }
+        isClosing = true
+        isSyncing = false
+        teardownWebView()
+        let callback = onDismiss
+        if let presenter = presentingViewController {
+            presenter.dismiss(animated: true, completion: callback)
+        } else {
+            dismiss(animated: true, completion: callback)
+        }
     }
 
     // MARK: - Cookie Synchronization
 
     private func synchronizeLogin() {
-        toolsButton.isEnabled = false
+        isSyncing = true
+        updateSyncButtonAppearance(syncing: true)
         saveSession(visitedLanding: false, retries: 0)
     }
 
     private func saveSession(visitedLanding: Bool, retries: Int) {
+        guard !isClosing, let wv = webView else { return }
         guard let hosts = Self.platformHosts[platform] else {
             finishWithNotice("不支持的平台。")
             return
         }
-        let currentURLString = webView.url?.absoluteString
-        webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] allCookies in
-            guard let self = self else { return }
+        let currentURLString = wv.url?.absoluteString
+        wv.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] allCookies in
+            guard let self = self, !self.isClosing else { return }
             let captured = self.serializeCookies(allCookies, allowedHosts: hosts)
             if self.platform == "rednote",
                self.isMainlandPage(currentURLString),
@@ -205,7 +364,7 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
             }
 
             if captured.isEmpty && landingURL == nil {
-                self.finishWithNotice("登录后再点击「同步登录」")
+                self.finishWithNotice("请先在网页完成登录，再点右上角「同步登录」。")
                 return
             }
 
@@ -215,13 +374,15 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
                 return
             }
 
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self = self else { return }
                 let result = PythonRunner.shared().saveLogin(forPlatform: self.platform, cookiesJSON: jsonStr)
                 DispatchQueue.main.async {
+                    guard !self.isClosing else { return }
                     if (result["ok"] as? Bool) == true {
-                        self.showBanner("登录信息已同步，正在返回…")
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                            self.closeSelf()
+                        self.showToast("登录信息已同步，正在返回…", duration: 1.0)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                            self?.closeSelf()
                         }
                         return
                     }
@@ -233,8 +394,8 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
                                 self?.saveSession(visitedLanding: true, retries: 2)
                             }
                             self.pendingLandingCheck = check
-                            self.showBanner("正在从平台主站补齐登录信息…")
-                            self.webView.load(URLRequest(url: url))
+                            self.showToast("正在从平台主站补齐登录信息…", duration: 3.0)
+                            self.webView?.load(URLRequest(url: url))
                             DispatchQueue.main.asyncAfter(deadline: .now() + 11.0) { [weak self] in
                                 self?.triggerLandingIfPending()
                             }
@@ -255,14 +416,13 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
     }
 
     private func triggerLandingIfPending() {
-        guard let check = pendingLandingCheck else { return }
+        guard !isClosing, let check = pendingLandingCheck else { return }
         pendingLandingCheck = nil
         pendingLandingHost = nil
         check()
     }
 
     private func serializeCookies(_ cookies: [HTTPCookie], allowedHosts: [String]) -> [[String: Any]] {
-        let iso = ISO8601DateFormatter()
         var dedup: [String: [String: Any]] = [:]
         var order: [String] = []
         for cookie in cookies {
@@ -271,7 +431,7 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
             guard Self.allowed(host: cleanDomain, hosts: allowedHosts) else { continue }
             let hostOnly = !rawDomain.hasPrefix(".")
             let path = cookie.path.isEmpty ? "/" : cookie.path
-            let expires = cookie.expiresDate.map { iso.string(from: $0) } ?? ""
+            let expires: Any = cookie.expiresDate.map { Int($0.timeIntervalSince1970) } ?? ""
             let key = "\(rawDomain)|\(path)|\(cookie.name)"
             if dedup[key] == nil {
                 order.append(key)
@@ -295,15 +455,49 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
     }
 
     private func finishWithNotice(_ message: String) {
-        toolsButton.isEnabled = true
-        showBanner(message)
+        isSyncing = false
+        updateSyncButtonAppearance(syncing: false)
+        showToast(message, duration: 3.2)
     }
 
-    private func showBanner(_ message: String) {
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "确定", style: .default))
-        if presentedViewController == nil {
-            present(alert, animated: true)
+    /// Non-modal floating toast so it NEVER blocks ``closeSelf()`` or UIKit dismissal.
+    private func showToast(_ message: String, duration: TimeInterval = 2.6) {
+        activeToastView?.removeFromSuperview()
+
+        let container = UIView()
+        container.backgroundColor = UIColor.black.withAlphaComponent(0.84)
+        container.layer.cornerRadius = 12
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.alpha = 0
+        container.isUserInteractionEnabled = false
+
+        let label = UILabel()
+        label.text = message
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 14, weight: .medium)
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(label)
+        view.addSubview(container)
+        activeToastView = container
+
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            container.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            container.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 12),
+            container.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
+            container.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
+        ])
+
+        UIView.animate(withDuration: 0.18, animations: { container.alpha = 1 }) { _ in
+            UIView.animate(withDuration: 0.25, delay: duration, options: [], animations: { container.alpha = 0 }) { _ in
+                container.removeFromSuperview()
+            }
         }
     }
 
@@ -347,8 +541,9 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
 
     private func openDouyinLogin(remaining: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self = self, !self.douyinLoginOpened, self.isDouyinHome(self.webView.url) else { return }
-            self.webView.evaluateJavaScript(Self.openDouyinLoginJS) { result, _ in
+            guard let self = self, !self.isClosing, let wv = self.webView,
+                  !self.douyinLoginOpened, self.isDouyinHome(wv.url) else { return }
+            wv.evaluateJavaScript(Self.openDouyinLoginJS) { result, _ in
                 if (result as? Bool) == true {
                     self.douyinLoginOpened = true
                 } else if remaining > 1 {
@@ -370,15 +565,34 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
+        let scheme = target.scheme?.lowercased() ?? ""
+        // Block custom app schemes (sinaweibo://, snssdk1128://, xhsdiscover://, etc.)
+        // across ALL frames (both main frame and iframes) so sites can never jump to native apps.
+        guard Self.allowedSchemes.contains(scheme) else {
+            decisionHandler(.cancel)
+            return
+        }
         if navigationAction.targetFrame?.isMainFrame == false {
             decisionHandler(.allow)
             return
         }
-        if isPlatformPage(target, hosts: hosts) {
+        if scheme == "about" || scheme == "blob" || scheme == "data" {
             decisionHandler(.allow)
             return
         }
-        if target.scheme?.lowercased() == "http",
+        if isPlatformPage(target, hosts: hosts) {
+            // Keep target="_blank" popups and user link taps inside this WKWebView via
+            // programmatic load(), which prevents iOS Universal Links from opening native apps.
+            let isGet = (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET"
+            if navigationAction.targetFrame == nil || (navigationAction.navigationType == .linkActivated && isGet) {
+                webView.load(navigationAction.request)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+            return
+        }
+        if scheme == "http",
            var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
             comps.scheme = "https"
             if let httpsURL = comps.url, isPlatformPage(httpsURL, hosts: hosts) {
@@ -402,10 +616,57 @@ final class LoginViewController: UIViewController, WKNavigationDelegate {
         let currentURL = webView.url
         if platform == "rednote", !warnedMainlandRedirect, isMainlandPage(currentURL?.absoluteString) {
             warnedMainlandRedirect = true
-            showBanner(Self.rednoteRedirectMessage)
+            showToast(Self.rednoteRedirectMessage, duration: 4.0)
         }
         if platform == "douyin", isDouyinHome(currentURL) {
             openDouyinLogin(remaining: 8)
         }
+    }
+
+    // MARK: - WKUIDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let target = navigationAction.request.url,
+           let hosts = Self.platformHosts[platform],
+           isPlatformPage(target, hosts: hosts) {
+            webView.load(navigationAction.request)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard !isClosing else {
+            completionHandler()
+            return
+        }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler() })
+        present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard !isClosing else {
+            completionHandler(false)
+            return
+        }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+        alert.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
+        present(alert, animated: true)
     }
 }
