@@ -82,8 +82,10 @@ def _adapt_mobile_index(raw_html: str) -> bytes:
         adapted = adapted.replace(old, new)
     ios_safe_area_css = (
         "\n  /* iOS edge-to-edge safe area insets */\n"
-        "  header.app{padding-top:calc(14px + env(safe-area-inset-top, 0px))}\n"
-        "  .container{padding-bottom:calc(80px + env(safe-area-inset-bottom, 0px))}\n"
+        "  body.android header.app,header.app{padding-top:calc(14px + env(safe-area-inset-top, 0px)) !important;"
+        "padding-left:calc(14px + env(safe-area-inset-left, 0px)) !important;"
+        "padding-right:calc(14px + env(safe-area-inset-right, 0px)) !important}\n"
+        "  .container{padding-bottom:calc(80px + env(safe-area-inset-bottom, 0px)) !important}\n"
         "</style>"
     )
     if "</style>" in adapted:

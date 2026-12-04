@@ -113,12 +113,40 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
             return
         }
         localOrigin = url
-        let cookieName = (connection["cookieName"] as? String) ?? "works_ios"
 
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        // Dedicated clean cookie store for 127.0.0.1 per launch (LoginViewController keeps .default()).
+        config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+
+        // Clean URL path from /__ios_auth?token=... back to / and attach X-Works-Token header
+        // to same-origin fetch() calls as belt-and-suspenders alongside the HttpOnly cookie.
+        if let tokenJSONData = try? JSONSerialization.data(withJSONObject: [token], options: []),
+           let tokenJSONArray = String(data: tokenJSONData, encoding: .utf8) {
+            let bootstrapJS = """
+                (() => {
+                    try {
+                        if (window.location.pathname === '/__ios_auth') {
+                            window.history.replaceState(null, '', '/');
+                        }
+                    } catch {}
+                    const __tok = (\(tokenJSONArray))[0];
+                    const __origFetch = window.fetch.bind(window);
+                    window.fetch = (input, init) => {
+                        const opts = init ? Object.assign({}, init) : {};
+                        const headers = new Headers(opts.headers || (input instanceof Request ? input.headers : undefined));
+                        if (!headers.has('X-Works-Token')) {
+                            headers.set('X-Works-Token', __tok);
+                        }
+                        opts.headers = headers;
+                        return __origFetch(input, opts);
+                    };
+                })();
+                """
+            let script = WKUserScript(source: bootstrapJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            config.userContentController.addUserScript(script)
+        }
 
         let wv = WKWebView(frame: .zero, configuration: config)
         wv.translatesAutoresizingMaskIntoConstraints = false
@@ -146,30 +174,12 @@ final class MainViewController: UIViewController, WKNavigationDelegate, WKUIDele
         webView = wv
         setNeedsStatusBarAppearanceUpdate()
 
-        // Bootstrap session cookie via HTTP Set-Cookie on /__ios_auth?token=... -> 302 /
-        // Avoids WKHTTPCookieStore cold-start race conditions on 127.0.0.1.
+        // /__ios_auth?token=... directly returns 200 OK index.html + Set-Cookie (SameSite=Lax, HttpOnly).
         var authComps = URLComponents(url: url, resolvingAgainstBaseURL: false)
         authComps?.path = "/__ios_auth"
         authComps?.queryItems = [URLQueryItem(name: "token", value: token)]
         let launchURL = authComps?.url ?? url
-
-        let cookieProps: [HTTPCookiePropertyKey: Any] = [
-            .domain: "127.0.0.1",
-            .path: "/",
-            .name: cookieName,
-            .value: token,
-            .secure: false,
-            HTTPCookiePropertyKey("HttpOnly"): true,
-        ]
-        if let cookie = HTTPCookie(properties: cookieProps) {
-            config.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
-                DispatchQueue.main.async {
-                    self?.webView?.load(URLRequest(url: launchURL))
-                }
-            }
-        } else {
-            wv.load(URLRequest(url: launchURL))
-        }
+        wv.load(URLRequest(url: launchURL))
 
         if let compErr = connection["component_error"] as? String, !compErr.isEmpty {
             showToast(compErr)

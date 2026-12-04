@@ -276,8 +276,10 @@ class FivePlatformAndWorksIosServerTests(unittest.TestCase):
                 finally:
                     c.close()
 
-            # 1. Auth enforcement + /__ios_auth Set-Cookie bootstrap
-            self.assertEqual(req("GET", "/api/ios/storage", cookie=None)[0], 403)
+            # 1. Auth enforcement + /__ios_auth direct 200 HTML + Set-Cookie + X-Works-Token
+            st_no_auth, body_no_auth = req("GET", "/api/ios/storage", cookie=None)
+            self.assertEqual(st_no_auth, 403)
+            self.assertEqual(body_no_auth["reason"], "auth_missing")
             self.assertEqual(req("GET", "/api/ios/storage", origin="https://evil.example")[0], 403)
             self.assertEqual(req("GET", "/__ios_auth?token=wrong", cookie=None)[0], 403)
 
@@ -285,14 +287,30 @@ class FivePlatformAndWorksIosServerTests(unittest.TestCase):
             try:
                 auth_conn.request("GET", f"/__ios_auth?token={token}", headers={"Host": f"127.0.0.1:{port}"})
                 auth_resp = auth_conn.getresponse()
-                auth_resp.read()
-                self.assertEqual(auth_resp.status, 302)
-                self.assertEqual(auth_resp.getheader("Location"), "/")
+                html_body = auth_resp.read().decode("utf-8")
+                self.assertEqual(auth_resp.status, 200)
+                self.assertIn("<!doctype html>", html_body.lower())
                 set_cookie = auth_resp.getheader("Set-Cookie") or ""
                 self.assertIn(f"works_ios={token}", set_cookie)
                 self.assertIn("HttpOnly", set_cookie)
+                self.assertIn("SameSite=Lax", set_cookie)
             finally:
                 auth_conn.close()
+
+            # X-Works-Token header auth works even without Cookie header
+            hdr_conn = http.client.HTTPConnection(host, port, timeout=5)
+            try:
+                hdr_conn.request(
+                    "GET",
+                    "/api/ios/storage",
+                    headers={"Host": f"127.0.0.1:{port}", "X-Works-Token": token},
+                )
+                hdr_resp = hdr_conn.getresponse()
+                hdr_data = json.loads(hdr_resp.read().decode("utf-8"))
+                self.assertEqual(hdr_resp.status, 200)
+                self.assertTrue(hdr_data["ok"])
+            finally:
+                hdr_conn.close()
 
             # 2. Storage status (both /api/ios/* and compatible /api/android/* + works_android cookie alias)
             status, data = req("GET", "/api/ios/storage")

@@ -378,20 +378,32 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
         token = secrets.token_urlsafe(32)
 
         class IOSHandler(server.Handler):
-            def authorized(self) -> bool:
+            def _extract_cookie_token(self) -> str:
+                raw_cookie = self.headers.get("Cookie", "")
+                for part in raw_cookie.split(";"):
+                    if "=" not in part:
+                        continue
+                    k, v = part.split("=", 1)
+                    if k.strip() in {"works_ios", "works_android"}:
+                        return v.strip().strip('"')
+                return ""
+
+            def _auth_reason(self) -> str:
                 host = f"127.0.0.1:{self.server.server_port}"
                 if self.headers.get("Host") != host:
-                    return False
+                    return "host_mismatch"
                 origin = self.headers.get("Origin")
-                if origin and origin != "http://" + host:
-                    return False
-                cookie = SimpleCookie()
-                try:
-                    cookie.load(self.headers.get("Cookie", ""))
-                except CookieError:
-                    return False
-                access = cookie.get("works_ios") or cookie.get("works_android")
-                return bool(access and secrets.compare_digest(access.value, token))
+                if origin and origin not in {"http://" + host, "null"}:
+                    return "origin_mismatch"
+                supplied = self._extract_cookie_token() or (self.headers.get("X-Works-Token") or "").strip()
+                if not supplied:
+                    return "auth_missing"
+                if not secrets.compare_digest(supplied, token):
+                    return "auth_mismatch"
+                return ""
+
+            def authorized(self) -> bool:
+                return self._auth_reason() == ""
 
             def _extension_cors_origin(self) -> str:
                 return ""
@@ -402,19 +414,29 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
                 if path == "/__ios_auth":
                     host = f"127.0.0.1:{self.server.server_port}"
                     if self.headers.get("Host") != host:
-                        return self._send_json({"ok": False}, 403)
+                        return self._send_json({"ok": False, "reason": "host_mismatch"}, 403)
                     supplied = (parse_qs(parsed_req.query).get("token") or [""])[0]
                     if not supplied or not secrets.compare_digest(supplied, token):
-                        return self._send_json({"ok": False}, 403)
-                    self.send_response(302)
-                    self.send_header("Set-Cookie", f"works_ios={token}; Path=/; HttpOnly; SameSite=Strict")
-                    self.send_header("Location", "/")
+                        return self._send_json({"ok": False, "reason": "auth_mismatch"}, 403)
+                    if not server.INDEX.is_file():
+                        return self._send_json({"ok": False, "error": "index.html 缺失"}, 404)
+                    body = server.INDEX.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Set-Cookie", f"works_ios={token}; Path=/; HttpOnly; SameSite=Lax")
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", "0")
+                    self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
+                    try:
+                        self.wfile.write(body)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    self.close_connection = True
                     return
-                if not self.authorized():
-                    return self._send_json({"ok": False}, 403)
+                reason = self._auth_reason()
+                if reason:
+                    return self._send_json({"ok": False, "reason": reason}, 403)
                 if path in {"/api/ios/storage", "/api/android/storage"}:
                     return self._send_json({"ok": True, **json.loads(str(bridge().storageStatus()))})
                 if path == "/api/selfcheck" and _COMPONENT_ERROR:
@@ -424,8 +446,9 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
                 return super().do_GET()
 
             def do_POST(self):
-                if not self.authorized():
-                    return self._send_json({"ok": False}, 403)
+                reason = self._auth_reason()
+                if reason:
+                    return self._send_json({"ok": False, "reason": reason}, 403)
                 path = urlsplit(self.path).path
                 if path in {"/api/ios/clipboard", "/api/android/clipboard"}:
                     try:
