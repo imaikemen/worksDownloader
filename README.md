@@ -1,15 +1,94 @@
 # 作品下载助手 / WorksDownloader v2.1.2
 
-| 平台 | 下载 | 体积（约） | 系统要求 |
+| 平台 | 下载 | 实测体积 | 系统要求 |
 | --- | --- | --- | --- |
-| Windows（便携版） | [下载 Portable EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Portable.exe) | ~47 MB | Windows 10 / 11，64 位 |
-| Windows（安装版） | [下载 Setup EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Setup.exe) | ~47 MB | Windows 10 / 11，64 位 |
-| Android | [下载 APK](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Android.apk) | ~13.8 MB | Android 10 及以上，64 位 ARM64 |
-| iOS | [下载无签名 IPA](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-iOS-Unsigned.ipa) | ~23.2 MB | iOS 16.0 及以上，ARM64（Sideloadly / SideStore 自签） |
+| Windows（便携版） | [下载 Portable EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Portable.exe) | 47.1 MB | Windows 10 / 11，64 位 |
+| Windows（安装版） | [下载 Setup EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Setup.exe) | 48.8 MB | Windows 10 / 11，64 位 |
+| Android | [下载 APK](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Android.apk) | 16.0 MB | Android 10 及以上，64 位 ARM64 |
+| iOS | [下载无签名 IPA](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-iOS-Unsigned.ipa) | 24.0 MB | iOS 16.0 及以上，ARM64（Sideloadly / SideStore 自签） |
 
-**v2.1.2 三端统一发布**：新增 **iOS 无签名 IPA**（支持后台防墓碑保活、全屏应用内登录、移动短链识别与灵动岛适配）；**Windows 与 Android 深度瘦身**（Windows 约 243 MB → 47 MB，Android 约 132 MB → 13.8 MB，100% 保留五大平台全部功能）；三端顶栏统一新增 **设置（`⚙️`）面板**（预览图缓存清理、6 通道登录账号查看与国内直连可用更新检查）。[安卓版使用与构建](./android/使用与构建.md) ｜ [iOS 版使用与自签指南](./ios/使用与构建.md)
+**v2.1.2 三端统一发布**：新增 **iOS 无签名 IPA**（支持后台防墓碑保活、全屏应用内登录、移动短链识别与灵动岛适配）；**Windows 与 Android 深度瘦身**（Windows 242.8 MB → 47.1 MB，Android 132.4 MB → 16.0 MB，100% 保留五大平台全部功能）；三端顶栏统一新增 **设置（`⚙️`）面板**（预览图缓存清理、6 通道登录账号查看与国内直连可用更新检查）。[安卓版使用与构建](./android/使用与构建.md) ｜ [iOS 版使用与自签指南](./ios/使用与构建.md)
 
-**v2.1.2** brings unified **Windows, Android, and iOS** builds together in the [v2.1.2 release](https://github.com/imaikemen/worksDownloader/releases/tag/v2.1.2): a brand-new 23 MB iOS unsigned IPA with background keep-alive, 5x–10x smaller Windows (~47 MB) and Android (~13.8 MB) packages powered by native in-process media bridges, and a unified Settings (`⚙️`) panel across all three platforms.
+**v2.1.2** brings unified **Windows, Android, and iOS** builds together in the [v2.1.2 release](https://github.com/imaikemen/worksDownloader/releases/tag/v2.1.2): a brand-new 24 MB iOS unsigned IPA with background keep-alive, 5x–8x smaller Windows (47.1 MB) and Android (16.0 MB) packages powered by native in-process media bridges, and a unified Settings (`⚙️`) panel across all three platforms.
+
+## 🖼️ 三端界面预览（v2.1.2 实景渲染）
+
+**Windows 桌面端**（输入链接、常看作者追踪、五平台登录态与作品原画质预览一屏直达）：
+
+<p align="center">
+  <img src="./docs/screenshots/windows-main.png" alt="WorksDownloader v2.1.2 Windows 桌面端界面" width="880" />
+</p>
+
+**Android 与 iOS 移动端**（原生移动排版、分享短链一键粘贴、常看作者横滑、作品选品与 `⚙️` 设置中心）：
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/android-main.png" alt="WorksDownloader v2.1.2 Android 主界面" width="255" /><br/>
+      <sub><b>Android 主界面</b><br/>一键粘贴 · 常看作者横滑 · 应用内登录 · 目录选择</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/ios-main.png" alt="WorksDownloader v2.1.2 iOS 盘点与作品预览" width="255" /><br/>
+      <sub><b>iOS 盘点与选品界面</b><br/>移动端分享文案直贴 · 多类型筛选 · 批量勾选下载</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/ios-settings.png" alt="WorksDownloader v2.1.2 设置中心与 iOS 后台保活" width="255" /><br/>
+      <sub><b>三端通用「⚙️ 设置中心」</b><br/>iOS 后台防杀保活 · 缓存清理 · 6 通道账号 · 检查更新</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📖 软件内使用教程（Windows / Android / iOS 通用）
+
+### 1. 登录与同步账号（强烈推荐「应用内登录」）
+> 公开内容可直接尝试「免登录盘点」（B站默认免登录优先），但抖音/小红书/微博/X 完整主页列表与高画质通常需要登录态。所有登录信息**仅保存在你的本机设备**，绝不上传至任何服务器。
+
+- **Windows 端（最省心）**：
+  1. 在 **「2. 登录态 (Cookie)」** 下拉框选择平台（注意：**小红书（国内）** 与 **RedNote（海外）** 为独立通道，按需分别登录）。
+  2. 点击 **「应用内窗口登录」**，在弹出的桌面网页窗口中扫码或验证码登录，完成后点 **「同步已登录 Cookie」** 即可生效（看到绿色 `已同步` 标签即成功）。
+  3. *备选方式*：也可在 Firefox 浏览器登录对应网站后下拉选择 `Firefox`，或使用仓库内置的 Chrome/Edge 插件、手动导入 `cookies.txt`。
+- **Android 端（强烈推荐应用内登录）**：
+  1. 在 **「2. 登录态 (Cookie)」** 选择平台，直接点击 **「应用内登录」**（自动以电脑版网页打开，避免手机网页强制跳转 App）。
+  2. 完成登录后，点左上角 **「登录工具 → 同步登录」** 即可自动写入并切回主界面。
+- **iOS 端（强烈推荐应用内登录）**：
+  1. 在 **「2. 登录态 (Cookie)」** 选择平台，直接点击 **「应用内登录」**（内置全屏桌面版视图，自动拦截跳转外部 App）。
+  2. 完成登录后，点击顶部工具栏右侧的 **「同步登录」**，看到成功提示后点左上角 **「‹ 返回」** 即可直接盘点。
+
+### 2. 粘贴链接并盘点作品
+- **Windows**：在浏览器复制创作者主页链接或单个作品链接，粘贴到顶部输入框，点击 **「盘点作品」**。
+- **Android / iOS**：在抖音、小红书、微博、B站或 X App 中点「分享 → 复制链接」，切回助手点击 **「一键粘贴」**（直接支持整段带中文的分享文案及 `v.douyin.com`、`iesdouyin.com`、`xhslink.com`、`b23.tv` 等手机短链自动解析），再点 **「盘点作品」**。
+
+### 3. 筛选、查看原画质与批量下载
+- 盘点完成后可按 **视频 / 图集 / 动图（实况图）** 分类筛选，支持输入关键词搜索文案或通过 **「按日期跳转」** 快速定位。
+- 点击卡片勾选作品（已下载且通过源站画质核验的作品会显示绿色 **「原画质」** 徽章；图集/视频也可点 **「查看媒体」** 单独挑图或选清晰度），再点 **「下载选中作品」**。
+- 下载途中可随时点 **「暂停下载」**，退出或重启后可点 **「继续未完成下载」** 断点续传。
+
+### 4. 常看作者管理与本地保存位置
+- 盘点作者主页后可点 **「加入常看作者」**，支持无限图钉置顶、自定义备注、拖动排序（手机端左右滑动浏览）、一键 **「检查更新」** 及勾选 **「自动下载更新」**。
+- **本地保存目录**（均按 `<根目录>/<平台>/<作者昵称（账号）>` 自动归档）：
+  - **Windows**：默认 `<非系统可用盘>\WorksDownloader`（首次启动可确认或随时在「下载路径」更改）。
+  - **Android**：默认系统文件管理器的 **「下载 / 作品下载助手」**，可点 **「选择文件夹」** 自定义保存目录。
+  - **iOS**：自动保存在系统 **「文件」App →「我的 iPhone」→「WorksDownloader」**，点 **「查看保存位置」** 即可直达。
+
+### 5. 使用顶栏「⚙️ 设置中心」
+点击右上角 `?` 旁的齿轮 **`⚙️`** 可随时进行维护：
+- **预览图缓存管理**：查看盘点生成的 `.preview` 缩略图占用空间并一键清理（**绝不删除**已下载作品、历史记录、常看作者与登录态）。
+- **各平台当前登录账号**：一眼核对 6 个平台通道当前用于盘点的账号与有效状态，支持手动刷新。
+- **版本与检查更新**：多源探测 GitHub 最新版本，国内网络环境下也能直接检查更新。
+- **iOS 后台防杀保活**（仅 iOS 显示）：默认 **「智能防杀保活（下载中 + 切后台 10 分钟）」**，切去抖音/小红书复制链接再切回不再被系统杀后台重载；也可按需切换「始终保活」或「关闭」。
+
+<details>
+<summary><b>📖 English: In-App Quick Start (Windows / Android / iOS)</b></summary>
+
+1. **Sign In (In-App Login Recommended)**: Pick a platform under **Step 2 (Cookie)** — mainland `xiaohongshu.com` and international `rednote.com` use separate slots — tap **In-App Login**, sign in on the built-in desktop web view (which blocks external app redirects on mobile), and tap **Sync Login**. All cookies stay strictly local on your device.
+2. **Paste & Catalog**: Copy any creator profile or single post share text/shortlink (`v.douyin.com`, `iesdouyin.com`, `xhslink.com`, `b23.tv`, etc.), tap **One-Tap Paste** on mobile (or paste on Windows), and click **Catalog Works** (or **Guest Catalog** for public content / Bilibili).
+3. **Filter & Download Originals**: Filter by Video / Gallery / Live Photo, search by keyword or jump by date, select cards, and click **Download Selected**. Verified source originals are tagged cleanly and support pause/resume.
+4. **Favorites & Storage**: Pin favorite creators, enable automatic updates, and access saved archives in `<Drive>:\WorksDownloader` (Windows), `Downloads/WorksDownloader` (Android), or the **Files app → On My iPhone → WorksDownloader** (iOS).
+5. **Settings (`⚙️`)**: Safely clear `.preview` thumbnail cache, inspect active logged-in accounts across all 6 slots, check GitHub updates, and configure iOS background keep-alive (`Smart` / `Always` / `Off`).
+
+</details>
 
 ### 📱 iOS 无签名 IPA 免费自签教程（Sideloadly + iTunes）
 
