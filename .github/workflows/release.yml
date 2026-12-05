@@ -1,4 +1,4 @@
-name: Build & Release Windows Installer
+name: Build & Release Tri-Platform (Windows / Android / iOS)
 
 on:
   push:
@@ -57,7 +57,7 @@ jobs:
           }
           & $iscc 'installer\setup.iss'
 
-      - name: Generate SHA256SUMS.txt and print sizes
+      - name: Stage Windows artifacts and print sizes
         shell: pwsh
         run: |
           $ver = python -c "import app_runtime; print(app_runtime.VERSION)"
@@ -67,25 +67,197 @@ jobs:
           Get-ChildItem 'release-assets\*.exe' | ForEach-Object {
             "{0}  {1:N2} MB" -f $_.Name, ($_.Length / 1MB)
           }
-          $lines = Get-ChildItem 'release-assets\*.exe' | ForEach-Object {
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-            "$h  $($_.Name)"
-          }
-          $lines | Set-Content -Path 'release-assets\SHA256SUMS.txt' -Encoding UTF8
-          Get-Content 'release-assets\SHA256SUMS.txt'
 
-      - name: Upload build artifacts
+      - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-release-assets
-          path: release-assets/*
+          path: release-assets/*.exe
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.11 (for Chaquopy)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Configure preinstalled Android SDK (API 35)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Run Android compatibility unit tests
+        run: python -m unittest android/tests/test_share_links.py android/tests/test_mobile_login.py -v
+
+      - name: Build slim arm64-v8a APK
+        working-directory: android
+        run: |
+          PY311="$(command -v python3)"
+          echo "Using Chaquopy buildPython: $PY311 ($("$PY311" --version))"
+          chmod +x gradlew
+          WORKS_BUILD_PYTHON="$PY311" ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Stage Android APK
+        run: |
+          VERSION=$(python3 -c "import app_runtime; print(app_runtime.VERSION)")
+          mkdir -p dist-android
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-android/WorksDownloader-v${VERSION}-Android.apk"
+          ls -lh dist-android/
+
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-assets
+          path: dist-android/*.apk
+
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache iOS native downloads (Python.xcframework + CA bundle)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/.native/downloads
+            ios/.native/certs
+          key: ios-native-py313-b18-ca20261203
+
+      - name: Prepare verified iOS Python runtime and CA bundle
+        run: python3 ios/prepare_native.py
+
+      - name: Prepare AppIcon 1024x1024 PNG
+        run: |
+          mkdir -p ios/Resources/Assets.xcassets/AppIcon.appiconset
+          sips -s format png -z 1024 1024 app_icon.png --out ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Build embedded works-core.zip
+        run: python3 ios/build_core_bundle.py --require-cacert
+
+      - name: Generate Xcode project via XcodeGen
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Release .app for iPhone (arm64)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project WorksDownloader.xcodeproj \
+            -scheme WorksDownloader \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned .ipa and verify bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import app_runtime; print(app_runtime.VERSION)")
+          APP_PATH="ios/build/DerivedData/Build/Products/Release-iphoneos/WorksDownloader.app"
+          STAGE="ios/build/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/WorksDownloader.app"
+          test -f "$STAGE/Payload/WorksDownloader.app/works-core.zip"
+          test -f "$STAGE/Payload/WorksDownloader.app/app/works_ios.py"
+          test -d "$STAGE/Payload/WorksDownloader.app/python/lib/python3.13"
+          test -d "$STAGE/Payload/WorksDownloader.app/Frameworks/Python.framework"
+          plutil -extract UILaunchStoryboardName raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "LaunchScreen"
+          plutil -extract UIFileSharingEnabled raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "true"
+          plutil -extract UIBackgroundModes.0 raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "audio"
+          SYMBOLS=$(nm -gU "$STAGE/Payload/WorksDownloader.app/WorksDownloader")
+          for sym in works_ios_bridge_call works_ios_media_call works_ios_free_str; do
+            echo "$SYMBOLS" | grep -q "$sym"
+          done
+          DIST_DIR="$PWD/dist-ios"
+          mkdir -p "$DIST_DIR"
+          (cd "$STAGE" && zip -qry "${DIST_DIR}/WorksDownloader-v${VERSION}-iOS-Unsigned.ipa" Payload)
+          ls -lh "$DIST_DIR/"
+
+      - name: Upload iOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-release-assets
+          path: dist-ios/*.ipa
+
+  publish-release:
+    needs: [build-windows, build-android, build-ios]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source (for release notes)
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-bundle
+
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release-assets
+          path: release-bundle
+
+      - name: Download iOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-release-assets
+          path: release-bundle
+
+      - name: Generate unified SHA256SUMS.txt and select release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release-bundle && sha256sum WorksDownloader-* > SHA256SUMS.txt)
+          ls -lh release-bundle/
+          cat release-bundle/SHA256SUMS.txt
+          TAG="${GITHUB_REF_NAME}"
+          if [ -f "RELEASE_NOTES_${TAG}.md" ]; then
+            cp "RELEASE_NOTES_${TAG}.md" release-body.md
+          else
+            printf "作品下载助手 %s 三端发布（Windows / Android / iOS）。所有文件校验值见 \`SHA256SUMS.txt\`。\n" "$TAG" > release-body.md
+          fi
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: 作品下载助手 ${{ github.ref_name }}
+          body_path: release-body.md
           files: |
-            release-assets/WorksDownloader-v*-Setup.exe
-            release-assets/WorksDownloader-v*-Portable.exe
-            release-assets/SHA256SUMS.txt
+            release-bundle/WorksDownloader-v*-Portable.exe
+            release-bundle/WorksDownloader-v*-Setup.exe
+            release-bundle/WorksDownloader-v*-Android.apk
+            release-bundle/WorksDownloader-v*-iOS-Unsigned.ipa
+            release-bundle/SHA256SUMS.txt

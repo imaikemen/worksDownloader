@@ -1,18 +1,21 @@
-# 作品下载助手 / WorksDownloader v2.1.1
+# 作品下载助手 / WorksDownloader v2.1.2
 
-| 平台 | 下载 | 系统要求 |
-| --- | --- | --- |
-| Android | [下载 APK](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.1/WorksDownloader-v2.1.1-Android.apk) | Android 10 及以上，64 位（ARM64 或 x86-64） |
-| Windows | [下载便携版 EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.1/WorksDownloader-v2.1.1-Portable.exe) | Windows 10 / 11，64 位 |
+| 平台 | 下载 | 体积（约） | 系统要求 |
+| --- | --- | --- | --- |
+| Windows（便携版） | [下载 Portable EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Portable.exe) | ~47 MB | Windows 10 / 11，64 位 |
+| Windows（安装版） | [下载 Setup EXE](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Setup.exe) | ~47 MB | Windows 10 / 11，64 位 |
+| Android | [下载 APK](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Android.apk) | ~13.8 MB | Android 10 及以上，64 位 ARM64 |
+| iOS | [下载无签名 IPA](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-iOS-Unsigned.ipa) | ~23.2 MB | iOS 16.0 及以上，ARM64（Sideloadly / SideStore 自签） |
 
-**安卓版**支持从分享文案一键提取链接、应用内登录、预览和下载公开作品。可横滑浏览常看作者、检查更新、按作者自动保存原画，并查看和搜索本地历史。已有 2.1.0 或 2.2.0 测试版的用户可直接覆盖安装以保留应用数据。[安卓版使用与构建](./android/使用与构建.md)
+**v2.1.2 三端统一发布**：新增 **iOS 无签名 IPA**（支持后台防墓碑保活、全屏应用内登录、移动短链识别与灵动岛适配）；**Windows 与 Android 深度瘦身**（Windows 约 243 MB → 47 MB，Android 约 132 MB → 13.8 MB，100% 保留五大平台全部功能）；三端顶栏统一新增 **设置（`⚙️`）面板**（预览图缓存清理、6 通道登录账号查看与国内直连可用更新检查）。[安卓版使用与构建](./android/使用与构建.md) ｜ [iOS 版使用与自签指南](./ios/使用与构建.md)
 
-**Android** brings share-link import, in-app sign-in, previews, downloads, and favorite creator tracking to 64-bit devices running Android 10 or later. The Android APK and Windows portable EXE are available together in the [v2.1.1 release](https://github.com/imaikemen/worksDownloader/releases/tag/v2.1.1).
+**v2.1.2** brings unified **Windows, Android, and iOS** builds together in the [v2.1.2 release](https://github.com/imaikemen/worksDownloader/releases/tag/v2.1.2): a brand-new 23 MB iOS unsigned IPA with background keep-alive, 5x–10x smaller Windows (~47 MB) and Android (~13.8 MB) packages powered by native in-process media bridges, and a unified Settings (`⚙️`) panel across all three platforms.
 
 ## 历次版本更新
 
 | 版本 | 主要更新 |
 | --- | --- |
+| **v2.1.2** | **新增 iOS 无签名 IPA**（含后台防墓碑保活、移动端短链识别、应用内登录防跳 App 拦截）；**三端新增 `⚙️` 设置面板**（预览缓存清理、6 通道登录账号显示、国内可用检查更新）；**Windows 与 Android 深度精简**（移除 Node.js 与独立 FFmpeg，Windows 243 MB → 47 MB，Android 132 MB → 13.8 MB，完整保留全部功能）。 |
 | **v2.1.1** | Windows 顶栏增加 GitHub 项目链接。Windows 与 Android 统一显示 v2.1.1，同一 Release 提供 EXE 和 APK。安卓版保留登录同步修复和覆盖安装能力。 |
 | Android 2.2.0 测试版 | 修复预览，加入全屏网页登录、一键粘贴与清除、分享口令解析、常看作者横滑和覆盖安装。后续修订改善抖音和微博的登录态校验。 |
 | **v2.1.0** | 常看作者可勾选检查后自动下载原画，新增「自动获取更新历史」。下载历史支持按作品名和作者输入单字查找。另有安卓版移植测试。 |
@@ -86,13 +89,13 @@
 为确保公开透明、可独立验证，本仓库采取以下措施：
 
 1. **完整开源**：全部前后端源码与打包脚本均在本仓库公开，无任何闭源模块或个人隐私数据。
-2. **发布文件校验**。v2.1.1 Release 附带 Windows EXE 和 Android APK 的 `SHA256SUMS.txt`。
+2. **发布文件校验**。v2.1.2 Release 附带 Windows EXE、Android APK 与 iOS IPA 的统一 `SHA256SUMS.txt`。
 3. **可本地自行复现与隐私审计**：克隆本仓库后可直接运行 `scripts/privacy_audit.py` 与 `build_exe.bat` 本地构建。
 
 下载后可通过 PowerShell 核对校验值：
 
 ```powershell
-Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
+Get-FileHash .\WorksDownloader-v2.1.2-Portable.exe -Algorithm SHA256
 ```
 
 ---
@@ -102,14 +105,12 @@ Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
 ### 环境要求
 
 - Windows 10 / 11（64 位，系统已内置 Microsoft Edge WebView2）
-- Python 3.11+（推荐 3.13）
-- Node.js 20+（用于准备小红书解析运行库）
+- Python 3.11+（推荐 3.13，无需单独安装 Node.js 或外部 FFmpeg）
 
 ### 开发模式运行
 
 ```powershell
 python -m pip install -r requirements.txt
-python scripts/prepare_runtime.py
 python server.py
 ```
 
@@ -119,7 +120,7 @@ python server.py
 .\build_exe.bat
 ```
 
-构建完成后输出位于 `dist\WorksDownloader-v2.1.1-Portable.exe`。本地安装 Inno Setup 6 后也可运行 `iscc installer\setup.iss` 构建 Windows 安装包。
+构建完成后输出位于 `dist\WorksDownloader-v2.1.2-Portable.exe`。本地安装 Inno Setup 6 后也可运行 `iscc installer\setup.iss` 构建 Windows 安装包。
 
 ### 运行测试与隐私审计
 
@@ -183,11 +184,11 @@ Every time the software launches, a mandatory 5-second countdown disclaimer pop-
 Because this is an independent open-source project without a commercial EV code signing certificate, Windows may display a **Windows Defender SmartScreen "Unknown Publisher"** warning the first time you run the installer or portable EXE.
 
 1. **Fully Open Source**: All frontend/backend source code and packaging scripts are publicly available in this repository, with zero personal data (`scripts/privacy_audit.py` verified).
-2. **Release checksums**. The v2.1.1 release includes `SHA256SUMS.txt` for the Windows EXE and Android APK.
+2. **Release checksums**. The v2.1.2 release includes a unified `SHA256SUMS.txt` for the Windows EXE/Setup, Android APK, and iOS IPA.
 3. **Reproducible Local Builds**: Clone the repository and run `build_exe.bat` locally.
 
 ```powershell
-Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
+Get-FileHash .\WorksDownloader-v2.1.2-Portable.exe -Algorithm SHA256
 ```
 
 ---
@@ -197,14 +198,12 @@ Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
 ### Requirements
 
 - Windows 10 / 11 (64-bit, with built-in Microsoft Edge WebView2)
-- Python 3.11+ (3.13 recommended)
-- Node.js 20+ (to prepare the Xiaohongshu runtime)
+- Python 3.11+ (3.13 recommended; no standalone Node.js or FFmpeg required)
 
 ### Development Mode
 
 ```powershell
 python -m pip install -r requirements.txt
-python scripts/prepare_runtime.py
 python server.py
 ```
 
@@ -214,7 +213,7 @@ python server.py
 .\build_exe.bat
 ```
 
-Output will be located at `dist\WorksDownloader-v2.1.1-Portable.exe`. Run `iscc installer\setup.iss` with Inno Setup 6 to build a Windows installer locally.
+Output will be located at `dist\WorksDownloader-v2.1.2-Portable.exe`. Run `iscc installer\setup.iss` with Inno Setup 6 to build a Windows installer locally.
 
 ### Running Tests & Privacy Audit
 

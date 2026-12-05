@@ -1,6 +1,6 @@
-# WorksDownloader v2.1.1 Windows 使用指南
+# WorksDownloader v2.1.2 Windows 使用指南
 
-欢迎使用 **WorksDownloader v2.1.1**！本工具支持 **抖音、小红书（国内版 `xiaohongshu.com` 与海外版 `rednote.com`）、微博、X（Twitter）、哔哩哔哩（B站）** 五大平台公开作品的本地盘点、原画质核验保存与分类管理。[安卓版使用与构建](./android/使用与构建.md)
+欢迎使用 **WorksDownloader v2.1.2**！本工具支持 **抖音、小红书（国内版 `xiaohongshu.com` 与海外版 `rednote.com`）、微博、X（Twitter）、哔哩哔哩（B站）** 五大平台公开作品的本地盘点、原画质核验保存与分类管理。[安卓版使用与构建](./android/使用与构建.md) ｜ [iOS 版使用与自签指南](./ios/使用与构建.md)
 
 > **使用前请知悉**：本软件仅用于**个人学习、技术研究与创作者备份自有公开作品**，不绕过任何付费或私密权限。请遵守法律法规与各平台规则，严禁商业用途或二次侵权传播；如涉版权异议请于 24 小时内删除相关文件。
 
@@ -8,7 +8,7 @@
 
 ## 一、下载与安装
 
-下载后双击打开便携版，无需安装。程序顶栏的「GitHub 项目主页」可打开项目页面。[下载 Windows v2.1.1 便携版](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.1/WorksDownloader-v2.1.1-Portable.exe)
+下载后双击打开便携版，无需安装；也可选择 `Setup.exe` 安装向导版。程序顶栏的「GitHub 项目主页」可打开项目页面。[下载 Windows v2.1.2 便携版](https://github.com/imaikemen/worksDownloader/releases/download/v2.1.2/WorksDownloader-v2.1.2-Portable.exe)
 
 ### 关于 Windows SmartScreen「未知发布者」提示
 
@@ -20,7 +20,7 @@
 可在 PowerShell 中计算文件的 SHA-256，并与 Release 附带的 `SHA256SUMS.txt` 核对。
 
 ```powershell
-Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
+Get-FileHash .\WorksDownloader-v2.1.2-Portable.exe -Algorithm SHA256
 ```
 
 ---
@@ -39,8 +39,9 @@ Get-FileHash .\WorksDownloader-v2.1.1-Portable.exe -Algorithm SHA256
   2. 也可点击 **「浏览文件夹…」** 选择任意已有目录或点击 **「＋ 新建子文件夹」**；
   3. 确认路径无误后，务必点击 **「保存路径」**。
 
-### 3. 确认就绪状态与帮助入口
-- 查看页面右上角状态徽章：显示绿色 **「已就绪」** 时，内置组件（FFmpeg / Node.js / redbook）已就绪；首次启动若短暂显示 **「正在准备下载组件」**，稍候几秒即可。
+### 3. 确认就绪状态、设置中心与帮助入口
+- 查看页面右上角状态徽章：显示绿色 **「已就绪」** 时，内置进程内媒体内核（PyAV + 纯 Python 小红书内核，无需额外安装 Node.js 或外部 FFmpeg）已就绪。
+- 点右上角齿轮 **`⚙️`** 按钮可打开 **设置中心**：查看与一键清理盘点预览图缓存（不影响已下载作品与历史）、查看各平台当前生效的盘点登录账号，以及检查 GitHub 新版本。
 - 点右上角圆形 **`?`** 按钮可随时打开内置 `1.` ～ `8.` 编号教程与功能解析。
 
 ---
