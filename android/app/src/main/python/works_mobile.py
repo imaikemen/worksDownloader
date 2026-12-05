@@ -1,17 +1,24 @@
-"""Connect the download engine to the Android application."""
+"""Connect the download engine to the Android application.
 
+Since v2.1.2, Android uses pure-Python ``core/redbook_native.py`` and the native
+Android SDK ``MediaBridge`` (ImageDecoder + MediaMetadataRetriever + MediaExtractor/MediaMuxer),
+eliminating ~150+ MB of bundled Node.js, FFmpeg, ffprobe, and Pillow binaries.
+"""
+
+from __future__ import annotations
+
+import base64
 from hashlib import file_digest
 from http.cookies import CookieError, SimpleCookie
 from http.server import ThreadingHTTPServer
-from io import BytesIO
 import json
 import logging
 import os
 from pathlib import Path
 import secrets
-import subprocess
 import sys
 import threading
+from typing import Any
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
@@ -24,6 +31,148 @@ _bridge_class = "io.worksdownloader.personal.WorksApp"
 def bridge():
     from java import jclass
     return jclass(_bridge_class)
+
+
+class AndroidNativeMediaBackend:
+    """Implements ``core.media_ops.MediaBackend`` via Android ImageDecoder & MediaMuxer."""
+
+    name = "android-native"
+
+    def _call(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        raw = str(bridge().mediaCall(op, json.dumps(payload, ensure_ascii=False)))
+        if not raw:
+            return {"ok": False, "error": f"Empty response from Android MediaBridge:{op}"}
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"ok": True, "value": parsed}
+
+    def probe_image(self, source: Path | str | bytes) -> dict[str, Any]:
+        if isinstance(source, (bytes, bytearray)):
+            raw_bytes = bytes(source)
+            payload: dict[str, Any] = {"data_b64": base64.b64encode(raw_bytes).decode("ascii")}
+        else:
+            raw_bytes = None
+            payload = {"path": str(Path(source))}
+        res = self._call("image_probe", payload)
+        if res.get("valid") and res.get("ok", True):
+            return {
+                "valid": True,
+                "width": int(res.get("width") or 0),
+                "height": int(res.get("height") or 0),
+                "format": str(res.get("format") or ""),
+            }
+        # Fallback for AVIF dimension probing on older Android 10-11 devices
+        try:
+            from core import media_ops  # type: ignore[import-not-found]
+            if raw_bytes is None:
+                p = Path(source)
+                if p.is_file():
+                    with p.open("rb") as fh:
+                        raw_bytes = fh.read(128 * 1024)
+            if raw_bytes:
+                dims = media_ops.probe_isobmff_avif_size(raw_bytes)
+                if dims:
+                    return {"valid": True, "width": dims[0], "height": dims[1], "format": "image/avif"}
+        except Exception:
+            pass
+        return {"valid": False, "width": 0, "height": 0, "format": ""}
+
+    def thumbnail_bytes(
+        self,
+        source: Path | str | bytes,
+        max_size: tuple[int, int],
+        quality: int = 84,
+    ) -> bytes:
+        payload: dict[str, Any] = {
+            "max_width": int(max_size[0]),
+            "max_height": int(max_size[1]),
+            "quality": int(quality),
+        }
+        if isinstance(source, (bytes, bytearray)):
+            payload["data_b64"] = base64.b64encode(bytes(source)).decode("ascii")
+        else:
+            payload["path"] = str(Path(source))
+        res = self._call("image_thumbnail", payload)
+        if not res.get("ok", True) or not res.get("jpeg_b64"):
+            raise OSError(str(res.get("error") or "Android ImageDecoder thumbnail failed"))
+        return base64.b64decode(res["jpeg_b64"])
+
+    def thumbnail_to_file(
+        self,
+        source: Path | str,
+        dest: Path | str,
+        max_size: tuple[int, int],
+        quality: int = 85,
+    ) -> bool:
+        res = self._call(
+            "image_thumbnail_file",
+            {
+                "source": str(Path(source)),
+                "dest": str(Path(dest)),
+                "max_width": int(max_size[0]),
+                "max_height": int(max_size[1]),
+                "quality": int(quality),
+            },
+        )
+        return bool(res.get("ok"))
+
+    def probe_video(self, path: Path | str) -> dict[str, Any]:
+        video = Path(path)
+        res = self._call("video_probe", {"path": str(video)})
+        return {
+            "readable": bool(res.get("readable") and res.get("ok", True)),
+            "width": int(res.get("width") or 0),
+            "height": int(res.get("height") or 0),
+            "fps": float(res.get("fps") or 0.0),
+            "codec": res.get("codec"),
+            "bitrate": int(res.get("bitrate") or 0),
+            "bytes": int(res.get("bytes") or (video.stat().st_size if video.is_file() else 0)),
+        }
+
+    def extract_video_cover(
+        self,
+        video_path: Path | str,
+        cover_path: Path | str,
+        at_seconds: float = 0.5,
+    ) -> bool:
+        res = self._call(
+            "video_cover",
+            {
+                "video": str(Path(video_path)),
+                "cover": str(Path(cover_path)),
+                "at_seconds": float(at_seconds),
+            },
+        )
+        return bool(res.get("ok"))
+
+    def remux_video_audio(
+        self,
+        video_path: Path | str,
+        audio_path: Path | str,
+        output_path: Path | str,
+    ) -> bool:
+        res = self._call(
+            "video_remux_av",
+            {
+                "video": str(Path(video_path)),
+                "audio": str(Path(audio_path)),
+                "output": str(Path(output_path)),
+            },
+        )
+        return bool(res.get("ok"))
+
+    def remux_container(
+        self,
+        input_path: Path | str,
+        output_path: Path | str,
+    ) -> bool:
+        res = self._call(
+            "video_remux_container",
+            {
+                "input": str(Path(input_path)),
+                "output": str(Path(output_path)),
+            },
+        )
+        return bool(res.get("ok"))
 
 
 def unpack_core(archive, private):
@@ -45,31 +194,21 @@ def configure_runtime(bundle, state_path, archive_path, library_path):
     private.mkdir(parents=True, exist_ok=True)
     archive = Path(archive_path).resolve()
     archive.mkdir(parents=True, exist_ok=True)
-    # The fingerprint selects only bundled code. Keep settings and the archive
-    # at their existing paths across APK updates.
     code = unpack_core(Path(bundle), private)
-    binary = private / "bin"
-    binary.mkdir(exist_ok=True)
-    for name in ("ffmpeg", "ffprobe", "node"):
-        location = Path(library_path) / f"libworks_{name}.so"
-        if not location.is_file():
-            raise FileNotFoundError(f"Android 媒体组件缺失：{name}")
-        command = binary / name
-        if command.is_symlink() and command.readlink() != location:
-            command.unlink()
-        if not command.is_symlink():
-            command.symlink_to(location)
-        os.environ["WECHAT_" + name.upper()] = str(command)
     os.environ.update(
         WORKS_ASSISTANT_DATA=str(private / "settings"),
         WORKS_DESTINATION_BASE=str(archive),
         WORKS_ANDROID="1",
-        WECHAT_REDBOOK_CLI=str(code / "runtime/redbook/node_modules/@lucasygu/redbook/dist/cli.js"),
-        PATH=str(binary) + os.pathsep + os.environ.get("PATH", ""),
+        WECHAT_REDBOOK_NATIVE="1",
+        WECHAT_SKIP_TRANSCRIPTION="1",
         LD_LIBRARY_PATH=str(Path(library_path)),
     )
     if str(code) not in sys.path:
         sys.path.insert(0, str(code))
+    sys.modules.setdefault("works_mobile", sys.modules[__name__])
+
+    from core import media_ops  # type: ignore[import-not-found]
+    media_ops.register_backend(AndroidNativeMediaBackend())
 
 
 def start(bundle, state_path, archive_path, library_path):
@@ -78,7 +217,6 @@ def start(bundle, state_path, archive_path, library_path):
         if _connection:
             return _connection
         configure_runtime(bundle, state_path, archive_path, library_path)
-        register_avif_decoder()
         import server
 
         token = secrets.token_urlsafe(32)
@@ -141,6 +279,20 @@ def start(bundle, state_path, archive_path, library_path):
                         return self._send_json({"ok": False, "error": "下载结束后可更换文件夹。"}, 409)
                     bridge().chooseFolder()
                     return self._send_json({"ok": True})
+                if path == "/api/android/browser-login":
+                    if server.RUNNER.busy():
+                        return self._send_json({"ok": False, "error": "请等待当前下载暂停或结束后再打开登录页面。"}, 409)
+                    try:
+                        data = self._read_body()
+                    except (ValueError, OSError):
+                        return self._send_json({"ok": False, "error": "请求格式无效。"}, 400)
+                    platform = str(data.get("platform") or "").strip().lower()
+                    site = str(data.get("site") or "").strip().lower()
+                    if platform not in server.engine.COOKIE_PLATFORMS:
+                        return self._send_json({"ok": False, "error": "当前版本支持抖音、小红书、RedNote、微博、X 与 B站。"}, 400)
+                    targets = getattr(server, "_MOBILE_LOGIN_TARGETS", server._BUILTIN_LOGIN_TARGETS)
+                    info = open_login(platform, site, targets, browser=True)
+                    return self._send_json({"ok": True, **info})
                 if path in {"/api/archive_root", "/api/create_folder", "/api/extension/open-folder", "/api/extension/sync-cookies"}:
                     return self._send_json({"ok": False}, 404)
                 result = super().do_POST()
@@ -159,44 +311,6 @@ def start(bundle, state_path, archive_path, library_path):
         return _connection
 
 
-def register_avif_decoder():
-    from PIL import Image, ImageFile
-
-    Image.init()
-    if "AVIF" in Image.OPEN:
-        return
-
-    def is_avif(header):
-        return header[4:8] == b"ftyp" and header[8:12] in {b"avif", b"avis"}
-
-    class AvifImage(ImageFile.ImageFile):
-        format = "AVIF"
-        format_description = "AV1 Image File"
-
-        def _open(self):
-            max_bytes = 100 * 1024 * 1024
-            self.fp.seek(0)
-            data = self.fp.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise OSError("AVIF 文件过大")
-            result = subprocess.run(
-                [os.environ["WECHAT_FFMPEG"], "-nostdin", "-v", "error",
-                 "-protocol_whitelist", "pipe", "-i", "pipe:0", "-frames:v", "1",
-                 "-vcodec", "png", "-f", "image2pipe", "pipe:1"],
-                input=data, capture_output=True, timeout=30,
-            )
-            if result.returncode or not result.stdout:
-                raise OSError("无法解码 AVIF 图像")
-            with Image.open(BytesIO(result.stdout), formats=["PNG"]) as original:
-                original.load()
-                self._size = original.size
-                self._mode = original.mode
-                self.im = original.im.copy()
-
-    Image.register_open("AVIF", AvifImage, is_avif)
-    Image.register_extension("AVIF", ".avif")
-
-
 def busy():
     import favorite_authors
     import server
@@ -205,19 +319,25 @@ def busy():
 
 def check_components():
     global _component_error
-    checks = {
-        "FFmpeg": [os.environ["WECHAT_FFMPEG"], "-version"],
-        "ffprobe": [os.environ["WECHAT_FFPROBE"], "-version"],
-        "小红书后端": [os.environ["WECHAT_NODE"], os.environ["WECHAT_REDBOOK_CLI"], "--help"],
-    }
-    for name, command in checks.items():
-        try:
-            subprocess.run(command, capture_output=True, check=True, timeout=12)
-        except (OSError, subprocess.SubprocessError):
-            logging.exception("Android media tool could not run: %s", name)
-            _component_error = "无法启动 Android 下载组件：" + name
+    try:
+        import engine
+
+        mod = engine.get_mod()
+        media_ops = mod._get_media_ops()
+        if not media_ops.is_native_media_active():
+            _component_error = "Android 原生媒体桥未就绪。"
             return _component_error
-    return ""
+        mod._redbook_command()
+        core_path = mod.transparent_core_root()
+        if str(core_path) not in sys.path:
+            sys.path.insert(0, str(core_path))
+        from yt_dlp import YoutubeDL  # noqa: F401
+        _component_error = ""
+        return ""
+    except Exception as exc:
+        logging.exception("Android in-process component check failed")
+        _component_error = f"无法启动 Android 下载组件：{exc}"
+        return _component_error
 
 
 def open_login(platform, site, targets, *, browser=False):

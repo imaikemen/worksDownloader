@@ -1,0 +1,61 @@
+name: Build Slim Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, ios-port ]
+    paths:
+      - 'android/**'
+      - 'core/**'
+      - 'engine.py'
+      - 'server.py'
+      - 'app_runtime.py'
+      - '.github/workflows/android-apk.yml'
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.11 (for Chaquopy)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Run Android compatibility unit tests
+        run: python -m unittest android/tests/test_share_links.py android/tests/test_mobile_login.py -v
+
+      - name: Build slim arm64-v8a Debug APK (zero FFmpeg / Node / Pillow)
+        working-directory: android
+        env:
+          WORKS_BUILD_PYTHON: python3
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Stage APK and print size
+        run: |
+          VERSION=$(python3 -c "import app_runtime; print(app_runtime.VERSION)")
+          mkdir -p dist-android
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-android/WorksDownloader-v${VERSION}-Android-arm64-debug.apk"
+          ls -lh dist-android/
+          (cd dist-android && sha256sum *.apk > SHA256SUMS-Android.txt)
+          cat dist-android/SHA256SUMS-Android.txt
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorksDownloader-Android-Slim-APK
+          path: dist-android/*
+          retention-days: 30

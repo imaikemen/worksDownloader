@@ -1,11 +1,13 @@
-"""Prepare third-party runtime tools (FFmpeg, Node.js, @lucasygu/redbook) for reproducible builds.
+"""Prepare optional external runtime tools (FFmpeg / Node.js / @lucasygu/redbook).
 
-Downloads official upstream release archives on Windows (used by both GitHub Actions CI
-and local builds) so large third-party binaries never need to be committed into Git history.
+Since v2.1.2, Windows uses in-process ``PyAV`` + pure-Python ``core/redbook_native.py``
+by default, eliminating ~360 MB of standalone Node.js and dual-static FFmpeg executables.
+Pass ``--with-ffmpeg`` or ``--with-node`` only when explicitly building a legacy CLI runtime.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -20,14 +22,14 @@ RUNTIME = ROOT / "runtime"
 NODE_VERSION = os.environ.get("NODE_VERSION", "22.14.0")
 FFMPEG_ZIP_URL = os.environ.get(
     "FFMPEG_ZIP_URL",
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip",
 )
 REDBOOK_PKG = os.environ.get("REDBOOK_PKG", "@lucasygu/redbook@0.8.2")
 
 
 def _download(url: str, dest: Path) -> None:
     print(f"Downloading {url} -> {dest.name}")
-    req = urllib.request.Request(url, headers={"User-Agent": "WorksDownloader-CI/2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "WorksDownloader-CI/2.1.2"})
     with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as fh:
         shutil.copyfileobj(resp, fh)
 
@@ -42,14 +44,18 @@ def ensure_ffmpeg(tmp: Path) -> None:
     _download(FFMPEG_ZIP_URL, archive)
     with zipfile.ZipFile(archive) as zf:
         for member in zf.namelist():
-            name = Path(member).name.lower()
-            if name in {"ffmpeg.exe", "ffprobe.exe"}:
+            parts = Path(member).parts
+            if len(parts) < 2 or parts[-2].lower() != "bin":
+                continue
+            name = Path(member).name
+            low = name.lower()
+            if low in {"ffmpeg.exe", "ffprobe.exe"} or low.endswith(".dll"):
                 target = RUNTIME / name
                 with zf.open(member) as src, target.open("wb") as dst:
                     shutil.copyfileobj(src, dst)
     if not (ffmpeg.is_file() and ffprobe.is_file()):
         raise RuntimeError("Failed to extract ffmpeg.exe / ffprobe.exe")
-    print("Prepared runtime/ffmpeg.exe and runtime/ffprobe.exe")
+    print("Prepared runtime/ffmpeg.exe, ffprobe.exe, and shared DLLs")
 
 
 def ensure_node(tmp: Path) -> None:
@@ -72,18 +78,14 @@ def ensure_node(tmp: Path) -> None:
 
 
 def _patch_redbook_cli(cli_path: Path) -> None:
-    """Apply graceful --max-duration stop and faster default pagination delay to redbook cli.js."""
     if not cli_path.is_file():
         return
     text = cli_path.read_text(encoding="utf-8")
-    changed = False
     if "--max-duration" not in text and ".option('--delay <ms>'" in text:
         text = text.replace(
             ".option('--delay <ms>', 'Delay between pages in ms', '3000')",
             ".option('--delay <ms>', 'Delay between pages in ms', '450')\n  .option('--max-duration <ms>', 'Max duration in ms before stopping pagination', '0')",
         )
-        changed = True
-    if changed:
         cli_path.write_text(text, encoding="utf-8")
         print(f"Patched {cli_path}")
 
@@ -111,12 +113,22 @@ def ensure_redbook() -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Prepare optional external CLI tools under runtime/.")
+    parser.add_argument("--with-ffmpeg", action="store_true", help="Download shared LGPL FFmpeg CLI into runtime/.")
+    parser.add_argument("--with-node", action="store_true", help="Download Node.js and @lucasygu/redbook into runtime/.")
+    args = parser.parse_args()
+    if not args.with_ffmpeg and not args.with_node:
+        print("Slim v2.1.2 mode: using in-process PyAV + pure-Python redbook_native (no runtime/ binaries required).")
+        return 0
     RUNTIME.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        ensure_ffmpeg(tmp)
-        ensure_node(tmp)
-    ensure_redbook()
+        if args.with_ffmpeg:
+            ensure_ffmpeg(tmp)
+        if args.with_node:
+            ensure_node(tmp)
+    if args.with_node:
+        ensure_redbook()
     return 0
 
 

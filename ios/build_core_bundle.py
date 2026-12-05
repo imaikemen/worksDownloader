@@ -69,6 +69,7 @@ def _adapt_mobile_index(raw_html: str) -> bytes:
     replacements = (
         ('<meta name="viewport" content="width=device-width, initial-scale=1">',
          '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'),
+        ('<body class="android">', '<body class="android ios">'),
         ("· Android</title>", "· iOS</title>"),
         ("安卓版使用帮助", "iOS 版使用帮助"),
         (">选择文件夹</button>", ">查看保存位置</button>"),

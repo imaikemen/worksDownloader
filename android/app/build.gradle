@@ -3,6 +3,11 @@ plugins {
     id "com.chaquo.python"
 }
 
+def configuredAbis = (providers.gradleProperty("androidAbis").orNull ?: "arm64-v8a")
+        .split(",")
+        .collect { it.trim() }
+        .findAll { !it.isEmpty() }
+
 android {
     namespace "io.worksdownloader.personal"
     compileSdk 35
@@ -11,10 +16,10 @@ android {
         applicationId "io.worksdownloader.personal"
         minSdk 29
         targetSdk 35
-        versionCode 22001
-        versionName "2.1.1"
+        versionCode 22002
+        versionName "2.1.2"
         ndk {
-            abiFilters "arm64-v8a", "x86_64"
+            abiFilters.addAll(configuredAbis)
         }
     }
 
@@ -25,13 +30,11 @@ android {
 
     sourceSets.main {
         assets.srcDir(layout.buildDirectory.dir("generated/works-assets"))
-        jniLibs.srcDir(rootProject.file(".native/jniLibs"))
     }
 
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += ["**/libworks_*.so"]
             pickFirsts += ["**/libc++_shared.so"]
         }
     }
@@ -48,31 +51,20 @@ chaquopy {
         if (interpreter != null) {
             buildPython(interpreter)
         }
-        pip {
-            install("Pillow==11.0.0")
-        }
+        // v2.1.2 slim build: pure-Python redbook_native + Android SDK MediaBridge
+        // (zero Pillow C wheel, zero FFmpeg, zero Node.js -> ~20-25 MB APK)
     }
 }
 
 def prepareCore = tasks.register("prepareWorksCore", Zip) {
     from(rootProject.file("core")) {
-        exclude "**/__pycache__/**", "**/*.pyc", "**/*.map", "**/*.d.ts", "**/node_modules/.bin/**"
-    }
-    from(rootProject.file(".native/licenses")) {
-        into "licenses/android"
+        exclude "**/__pycache__/**", "**/*.pyc", "**/*.map", "**/*.d.ts",
+                "**/node_modules/**", "runtime/redbook/**",
+                "wechat-archive/scripts/wechat_archive.py"
     }
     archiveFileName = "works-core.zip"
     destinationDirectory = layout.buildDirectory.dir("generated/works-assets")
     reproducibleFileOrder = true
     preserveFileTimestamps = false
-    doFirst {
-        ["arm64-v8a", "x86_64"].each { abi ->
-            ["ffmpeg", "ffprobe", "node"].each { tool ->
-                if (!rootProject.file(".native/jniLibs/${abi}/libworks_${tool}.so").isFile()) {
-                    throw new GradleException("Run prepare_native.py to install Android media components.")
-                }
-            }
-        }
-    }
 }
 tasks.named("preBuild") { dependsOn(prepareCore) }

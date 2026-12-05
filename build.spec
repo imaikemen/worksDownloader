@@ -2,14 +2,21 @@
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('index.html', '.'), ('app_icon.ico', '.'), ('app_icon.png', '.'), ('licenses', 'licenses'), ('browser-extension', 'browser-extension')]
-if Path('runtime').is_dir():
+datas = [
+    ('index.html', '.'),
+    ('app_icon.ico', '.'),
+    ('app_icon.png', '.'),
+    ('licenses', 'licenses'),
+    ('browser-extension', 'browser-extension'),
+]
+if Path('runtime').is_dir() and any(Path('runtime').iterdir()):
     datas.append(('runtime', 'runtime'))
 
 for file in Path('core').rglob('*'):
     if file.is_file() and '__pycache__' not in file.parts and not file.name.endswith(('.pyc', '.bak.v1')):
         datas.append((str(file), str(file.parent)))
 
+# Bundle a single SHA-256 verified vendored yt_dlp (avoids duplicate site-packages copy)
 vendor = Path('android/core/wechat-archive/vendor/transparent-core')
 for file in vendor.rglob('*'):
     if file.is_file() and '__pycache__' not in file.parts and file.suffix != '.pyc':
@@ -18,22 +25,33 @@ for file in vendor.rglob('*'):
 
 binaries = []
 hiddenimports = [
-    'PIL.Image', 'PIL.JpegImagePlugin', 'PIL.PngImagePlugin',
+    'PIL.Image', 'PIL.ImageOps', 'PIL.JpegImagePlugin', 'PIL.PngImagePlugin',
     'PIL.WebPImagePlugin', 'PIL.AvifImagePlugin', 'PIL.GifImagePlugin',
     'configparser', 'sqlite3', 'ipaddress', 'mimetypes', 'http.cookiejar',
     'html.parser', 'html', 'argparse', 'tempfile', 'uuid', 'shutil',
     'socket', 'ssl', 'datetime', 'urllib.request', 'urllib.parse', 'urllib.error',
+    'core.media_ops', 'core.redbook_native',
 ]
 
-tmp_ret = collect_all('yt_dlp')
-datas += tmp_ret[0]
-binaries += tmp_ret[1]
-hiddenimports += tmp_ret[2]
+# In-process FFmpeg libraries via PyAV (~26 MB vs ~270 MB static ffmpeg.exe + ffprobe.exe)
+pyav_ret = collect_all('av')
+datas += pyav_ret[0]
+binaries += pyav_ret[1]
+hiddenimports += pyav_ret[2]
 
 desktop = collect_all('webview')
 datas += desktop[0]
 binaries += desktop[1]
 hiddenimports += desktop[2]
+
+excludes = [
+    'tkinter', '_tkinter', 'unittest', 'pydoc', 'doctest', 'test', 'lib2to3',
+    'setuptools', 'pkg_resources', 'pip', 'wheel', 'pytest',
+    'numpy', 'scipy', 'matplotlib', 'cv2', 'yt_dlp',
+    'PyQt5', 'PyQt6', 'PySide6', 'gi', 'wx', 'qtpy',
+    'webview.platforms.cocoa', 'webview.platforms.gtk',
+    'webview.platforms.qt', 'webview.platforms.android',
+]
 
 a = Analysis(
     ['server.py'],
@@ -44,9 +62,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=excludes,
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
 pyz = PYZ(a.pure)
 
@@ -56,7 +74,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='WorksDownloader-v2.1.1-Portable',
+    name='WorksDownloader-v2.1.2-Portable',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

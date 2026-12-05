@@ -31,23 +31,21 @@ jobs:
       - name: Run privacy, path, and license audit
         run: python scripts/privacy_audit.py
 
-      - name: Verify frontend JavaScript syntax
+      - name: Verify frontend JavaScript syntax (Desktop & Mobile)
         shell: pwsh
         run: |
-          $html = Get-Content -Raw -Encoding UTF8 'index.html'
-          $m = [regex]::Match($html, '(?s)<script>(.*)</script>')
-          if (-not $m.Success) { throw 'Missing <script> block in index.html' }
-          $tmp = Join-Path $env:RUNNER_TEMP 'index_check.js'
-          Set-Content -Path $tmp -Value $m.Groups[1].Value -Encoding UTF8
-          node --check $tmp
-
-      - name: Prepare FFmpeg for media tests
-        run: python -c "import pathlib, sys, tempfile; sys.path.insert(0, 'scripts'); import prepare_runtime as pr; pr.RUNTIME.mkdir(exist_ok=True); pr.ensure_ffmpeg(pathlib.Path(tempfile.mkdtemp()))"
+          foreach ($f in @('index.html', 'android/core/index.html')) {
+            $html = Get-Content -Raw -Encoding UTF8 $f
+            $m = [regex]::Match($html, '(?s)<script>(.*)</script>')
+            if (-not $m.Success) { throw "Missing <script> block in $f" }
+            $tmp = Join-Path $env:RUNNER_TEMP ((Split-Path $f -Leaf) + '_check.js')
+            Set-Content -Path $tmp -Value $m.Groups[1].Value -Encoding UTF8
+            node --check $tmp
+          }
 
       - name: Run unit test suite
         shell: pwsh
         run: |
-          $env:PATH = "$(Resolve-Path 'runtime');$env:PATH"
           $pyTmp = (Resolve-Path (New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'py-tmp'))).Path
           $env:TEMP = $pyTmp
           $env:TMP = $pyTmp
@@ -55,3 +53,4 @@ jobs:
           $env:WORKS_ARCHIVE_ROOT = Join-Path $env:RUNNER_TEMP 'test-archive'
           New-Item -ItemType Directory -Force -Path $env:WORKS_ASSISTANT_DATA, $env:WORKS_ARCHIVE_ROOT | Out-Null
           python -m unittest discover -s tests -p "test_*.py" -v
+          python -m unittest discover -s android/tests -p "test_*.py" -v

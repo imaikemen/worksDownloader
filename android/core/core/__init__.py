@@ -1,0 +1,1 @@
+"""WorksDownloader core package."""

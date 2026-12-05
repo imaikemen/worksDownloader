@@ -32,7 +32,7 @@ jobs:
         run: python scripts/privacy_audit.py
 
       - name: Run Phase 1 & Phase 2 zero-subprocess iOS tests (without Pillow / Node / FFmpeg)
-        run: python -m unittest tests/test_redbook_native.py tests/test_ios_phase2.py tests/test_v200.py -v
+        run: python -m unittest tests/test_redbook_native.py tests/test_ios_phase2.py tests/test_v200.py tests/test_v212_features.py -v
 
   build-unsigned-ipa:
     needs: verify-python-ios-layer
@@ -116,6 +116,7 @@ jobs:
           plutil -extract UILaunchStoryboardName raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "LaunchScreen"
           plutil -extract UIFileSharingEnabled raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "true"
           plutil -extract NSPhotoLibraryAddUsageDescription raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -q "."
+          plutil -extract UIBackgroundModes.0 raw "$STAGE/Payload/WorksDownloader.app/Info.plist" | grep -qx "audio"
 
           # Verify all 3 exported C symbols exist for Python ctypes.CDLL(None)
           SYMBOLS=$(nm -gU "$STAGE/Payload/WorksDownloader.app/WorksDownloader")

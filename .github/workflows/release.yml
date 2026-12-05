@@ -22,26 +22,17 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install build dependencies
+      - name: Install slim build dependencies (PyAV + Pillow + pywebview)
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-build.txt
 
-      - name: Prepare third-party runtime (FFmpeg, Node.js, @lucasygu/redbook)
-        run: python scripts/prepare_runtime.py
-
       - name: Run privacy & compliance audit
         run: python scripts/privacy_audit.py
 
-      - name: Run full unit tests
+      - name: Run full unit tests (in-process PyAV + native redbook)
         shell: pwsh
         run: |
-          $env:PATH = "$(Resolve-Path 'runtime');$env:PATH"
           $pyTmp = (Resolve-Path (New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'py-tmp'))).Path
           $env:TEMP = $pyTmp
           $env:TMP = $pyTmp
@@ -50,7 +41,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:WORKS_ASSISTANT_DATA, $env:WORKS_ARCHIVE_ROOT | Out-Null
           python -m unittest discover -s tests -p "test_*.py" -v
 
-      - name: Build single-file Portable EXE with PyInstaller
+      - name: Build slim single-file Portable EXE with PyInstaller
         run: python -m PyInstaller --clean --noconfirm build.spec
 
       - name: Build Windows Setup Installer with Inno Setup
@@ -65,12 +56,16 @@ jobs:
           }
           & $iscc 'installer\setup.iss'
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt and print sizes
         shell: pwsh
         run: |
+          $ver = python -c "import app_runtime; print(app_runtime.VERSION)"
           New-Item -ItemType Directory -Force -Path 'release-assets' | Out-Null
-          Copy-Item 'dist\WorksDownloader-v2.1.1-Portable.exe' 'release-assets\WorksDownloader-v2.1.1-Portable.exe'
-          Copy-Item 'dist\installer\WorksDownloader-v2.1.1-Setup.exe' 'release-assets\WorksDownloader-v2.1.1-Setup.exe'
+          Copy-Item "dist\WorksDownloader-v$ver-Portable.exe" "release-assets\WorksDownloader-v$ver-Portable.exe"
+          Copy-Item "dist\installer\WorksDownloader-v$ver-Setup.exe" "release-assets\WorksDownloader-v$ver-Setup.exe"
+          Get-ChildItem 'release-assets\*.exe' | ForEach-Object {
+            "{0}  {1:N2} MB" -f $_.Name, ($_.Length / 1MB)
+          }
           $lines = Get-ChildItem 'release-assets\*.exe' | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
             "$h  $($_.Name)"
@@ -90,6 +85,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            release-assets/WorksDownloader-v2.1.1-Setup.exe
-            release-assets/WorksDownloader-v2.1.1-Portable.exe
+            release-assets/WorksDownloader-v*-Setup.exe
+            release-assets/WorksDownloader-v*-Portable.exe
             release-assets/SHA256SUMS.txt

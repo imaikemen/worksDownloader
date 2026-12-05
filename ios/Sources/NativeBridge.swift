@@ -29,6 +29,14 @@ final class NativeBridge {
             BackgroundTransfer.shared.keepWorking()
             return ["ok": true]
 
+        case "set_keep_alive_mode":
+            let mode = (payload["mode"] as? String) ?? "smart"
+            let applied = BackgroundTransfer.shared.setKeepAliveMode(mode)
+            return ["ok": true, "mode": applied]
+
+        case "get_keep_alive_mode":
+            return ["ok": true, "mode": BackgroundTransfer.shared.keepAliveMode]
+
         case "background_download":
             let url = (payload["url"] as? String) ?? ""
             let dest = (payload["dest"] as? String) ?? ""

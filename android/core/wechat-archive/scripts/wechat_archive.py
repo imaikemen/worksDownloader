@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restricted local media archive worker."""
+"""Restricted local media archive worker for Windows."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import hashlib
 import html
 import http.cookiejar
 import http.client
+import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import ipaddress
@@ -74,16 +75,21 @@ except ImportError:
 
 
 def local_data_root() -> Path:
+    override = os.environ.get("WORKS_ASSISTANT_DATA", "").strip()
+    if override:
+        return Path(override)
     if os.name == "nt":
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "wechat-archive"
-    return Path.home() / ".local" / "share" / "wechat-archive"
+        desktop = sys.modules.get("app_runtime")
+        if desktop is not None:
+            return desktop.windows_data_dir()
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "WorksAppreciationDownloader"
+    return Path.home() / ".local" / "share" / "WorksAppreciationDownloader"
 
 
 if os.name == "nt":
-    _cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    sys.pycache_prefix = str(_cache_root / "wechat-archive" / "pycache")
+    sys.pycache_prefix = str(local_data_root() / "pycache")
 else:
-    sys.pycache_prefix = str(Path.home() / "Library" / "Caches" / "wechat-archive" / "pycache")
+    sys.pycache_prefix = str(Path.home() / "Library" / "Caches" / "WorksAppreciationDownloader" / "pycache")
 
 VERSION = "1.5.0"
 TRANSPARENT_CORE_REVISION = "8c137bf1a56106a050f12567fe0ed587bccea042"
@@ -518,7 +524,7 @@ def fetch_limited(
 ) -> tuple[bytes, str, str]:
     safe_url = validate_https_url(raw_url, exact_hosts, suffixes)
     assert_public_dns(_split_url(safe_url).hostname or "")
-    request_headers = {"User-Agent": "Mozilla/5.0 WorksDownloader/2.1"}
+    request_headers = {"User-Agent": "Mozilla/5.0 WorksDownloader/2.0"}
     request_headers.update(headers or {})
     if complete_image:
         request_headers["Range"] = "bytes=0-"
@@ -1286,7 +1292,8 @@ SHARE_SHORT_HOSTS = {
 }
 SHORT_HOST_PLATFORMS = {host: platform for platform, hosts in SHARE_SHORT_HOSTS.items() for host in hosts}
 SHARED_LINK_RE = re.compile(
-    r"https?://[^\s<>\[\](){}\x22\x27\x60\u200b\u200c\ufeff，。！？；、（）【】《》：]+", re.IGNORECASE
+    r"https?://[^\s<>\[\](){}\x22\x27\x60\u200b\u200c\ufeff，。！？；、（）【】《》：“”‘’「」『』]+",
+    re.IGNORECASE,
 )
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]\r\n]*\]\(\s*<?(https?://[^\s<>\[\]()]+)>?\s*\)", re.IGNORECASE)
 WORK_ID_PATTERNS = {
@@ -1338,9 +1345,10 @@ def submission_url(raw: str) -> tuple[str, str]:
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", sec_uid):
                 sec_uid = profile.group(1)
             return f"https://www.douyin.com/user/{sec_uid}", "douyin"
-        work = re.fullmatch(r"/share/(video|note)/(\d+)/?", path)
+        work = re.fullmatch(r"/share/(video|note|slides)/(\d+)/?", path)
         if work:
-            return f"https://www.douyin.com/{work.group(1)}/{work.group(2)}", "douyin"
+            kind = "note" if work.group(1) == "slides" else work.group(1)
+            return f"https://www.douyin.com/{kind}/{work.group(2)}", "douyin"
     if platform == "bilibili":
         space_match = (
             re.fullmatch(r"/(\d+)(?:/(?:upload/)?video|/dynamic|/lists|/channel(?:/.*)?)?/?", path)
@@ -1359,9 +1367,17 @@ def submission_url(raw: str) -> tuple[str, str]:
         if netloc == "www.weibo.com":
             netloc = "weibo.com"
     if platform == "xiaohongshu":
-        mobile_note = re.fullmatch(r"/user/profile/[0-9a-fA-F]{24}/([0-9a-fA-F]{24})/?", path)
+        if netloc in {"m.xiaohongshu.com", "xiaohongshu.com"}:
+            netloc = "www.xiaohongshu.com"
+        elif netloc in {"m.rednote.com", "rednote.com"}:
+            netloc = "www.rednote.com"
+        mobile_note = re.fullmatch(r"/(?:(?:h5|m)/)?user/profile/[0-9a-fA-F]{24}/([0-9a-fA-F]{24})/?", path)
         if mobile_note:
             path = "/explore/" + mobile_note.group(1)
+        else:
+            mobile_profile = re.fullmatch(r"/(?:h5|m)/user/profile/([0-9a-fA-F]{24})/?", path)
+            if mobile_profile:
+                path = "/user/profile/" + mobile_profile.group(1)
     if platform == "x":
         netloc = "x.com"
         status_match = re.match(r"^/(?:i/web|i|([A-Za-z0-9_]{1,32}))/status(?:es)?/(\d+)(?:/.*)?$", path)
@@ -1506,11 +1522,8 @@ def valid_media_file(path: Path, role: str) -> bool:
             if key in _MEDIA_VALIDITY:
                 return _MEDIA_VALIDITY[key]
         if role == "image":
-            from PIL import Image
-            with Image.open(path) as img:
-                img.verify()
-            with Image.open(path) as img:
-                img.load()
+            if not _get_media_ops().validate_image_file(path):
+                return False
         else:
             ensure_video_readable(path)
         with _MEDIA_VALIDITY_LOCK:
@@ -2770,21 +2783,23 @@ def transparent_core_sha256(root: Path) -> str:
 
 
 def transparent_core_root() -> Path:
-    bundled = Path(__file__).resolve().parents[1] / "vendor" / "transparent-core"
+    here = Path(__file__).resolve().parent
+    bundled = here / "vendor" / "transparent-core"
+    android_layout = here.parent / "wechat-archive" / "vendor" / "transparent-core"
+    sibling_vendor = here.parent / "vendor" / "transparent-core"
+    source = here.parent / "android" / "core" / "wechat-archive" / "vendor" / "transparent-core"
     installed = local_data_root() / "transparent-core" / TRANSPARENT_CORE_REVISION
-    for core in (bundled, installed):
+    for core in (bundled, android_layout, sibling_vendor, source, installed):
         if not core.exists():
             continue
         if transparent_core_sha256(core) != TRANSPARENT_CORE_SHA256:
             raise ArchiveError("transparent_core_invalid", f"透明派生核心校验失败：{core}", 69)
         return core
-    raise ArchiveError("transparent_core_missing", "透明派生核心未安装。请重新运行 bootstrap.ps1 -Action Install。", 69)
+    raise ArchiveError("transparent_core_missing", "透明派生核心缺失。请重新下载发行版或检出完整项目源码。", 69)
 
 
 def platform_cookie_jar(platform: str) -> Path:
-    if os.name == "nt" or os.environ.get("WORKS_ANDROID"):
-        return local_data_root() / "cookies" / f"{platform}.txt"
-    return Path.home() / "Library" / "Application Support" / "wechat-archive" / "cookies" / f"{platform}.txt"
+    return local_data_root() / "cookies" / f"{platform}.txt"
 
 
 class SilentCookieLogger:
@@ -2971,7 +2986,9 @@ _WEIBO_SESSION_URL = "https://weibo.com/ajax/config/get"
 
 
 def _request_cookie_values(jar, url: str) -> dict[str, str]:
-    policy = http.cookiejar.DefaultCookiePolicy(strict_ns_domain=http.cookiejar.DefaultCookiePolicy.DomainStrictNonDomain)
+    policy = http.cookiejar.DefaultCookiePolicy(
+        strict_ns_domain=http.cookiejar.DefaultCookiePolicy.DomainStrictNonDomain
+    )
     scoped = http.cookiejar.CookieJar(policy)
     for cookie in jar or ():
         scoped.set_cookie(cookie)
@@ -3053,13 +3070,322 @@ def cookie_status_summary() -> dict:
             "source": str(info.get("source") or ("saved" if exists else "")),
             "updated_at": str(info.get("updated_at") or ""),
         }
-        if os.environ.get("WORKS_ANDROID") == "1" and platform in {"douyin", "weibo"} and exists:
+        if (os.environ.get("WORKS_ANDROID") == "1" or os.environ.get("WORKS_IOS") == "1") and platform in {"douyin", "weibo"} and exists:
             problem = _mobile_cookie_problem(platform, _load_mozilla_jar_safe(jar_path))
             result[platform]["has_session"] = not problem
             result[platform]["needs_sync"] = bool(problem)
             if platform == "weibo" and not problem:
                 result[platform]["unverified"] = not bool(info.get("verified"))
     return result
+
+
+_ACCOUNT_PROFILE_CACHE_LOCK = threading.Lock()
+_ACCOUNT_SOURCE_LABELS = {
+    "builtin": "应用内登录",
+    "manual": "手动导入",
+    "firefox": "Firefox",
+    "edge": "Edge 插件",
+    "chrome": "Chrome 插件",
+    "extension": "浏览器插件",
+    "safari": "Safari",
+    "saved": "已保存登录态",
+}
+
+
+def _cookie_file_fingerprint(path: Path) -> str:
+    try:
+        st = path.stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return ""
+
+
+def _probe_single_platform_account(slot: str, label: str, jar_path: Path, meta_info: dict) -> dict:
+    source_raw = str(meta_info.get("source") or ("saved" if jar_path.is_file() else "")).strip().lower()
+    source_label = _ACCOUNT_SOURCE_LABELS.get(source_raw, source_raw or "已导入")
+    base = {
+        "platform": slot,
+        "label": label,
+        "logged_in": False,
+        "account_name": "",
+        "account_id": "",
+        "detail": "",
+        "source": source_raw,
+        "source_label": source_label,
+        "status_text": "未登录",
+        "checked_at": utc_now(),
+    }
+    jar = _load_mozilla_jar_safe(jar_path)
+    if jar is None or not len(jar):
+        return base
+
+    if slot == "douyin":
+        values = _request_cookie_values(jar, _DOUYIN_INVENTORY_URL)
+        has_sess = any(values.get(k) for k in ("sessionid", "sessionid_ss", "sid_tt"))
+        if not has_sess:
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        try:
+            opener = build_opener(HTTPCookieProcessor(jar))
+            req = douyin_api_request(
+                "https://www.douyin.com/aweme/v1/web/user/profile/self/",
+                {
+                    "device_platform": "webapp",
+                    "aid": "6383",
+                    "channel": "channel_pc_web",
+                    "pc_client_type": 1,
+                    "version_code": "170400",
+                    "version_name": "17.4.0",
+                },
+                jar,
+                "https://www.douyin.com/",
+            )
+            with opener.open(req, timeout=5) as resp:
+                data = json.loads(read_limited_response(resp, 512 * 1024))
+            user = data.get("user") if isinstance(data, dict) else None
+            if isinstance(user, dict) and (user.get("nickname") or user.get("uid")):
+                nick = str(user.get("nickname") or "").strip()
+                uid = str(user.get("unique_id") or user.get("short_id") or user.get("uid") or "").strip()
+                base["account_name"] = nick or (f"抖音用户 {uid}" if uid else "已登录账号")
+                base["account_id"] = uid
+                base["detail"] = f"抖音号：{uid}" if uid else ""
+        except Exception:
+            if not (values.get("UIFID") or values.get("UIFID_TEMP")):
+                base["status_text"] = "待重新同步"
+                base["detail"] = "缺少会话标识（UIFID）"
+            else:
+                base["account_name"] = "已登录抖音账号"
+        return base
+
+    if slot in {"xiaohongshu", "rednote"}:
+        backend = "rednote" if slot == "rednote" else "xhs"
+        domains = PLATFORM_COOKIE_DOMAINS[slot]
+        matched = [c for c in jar if _cookie_matches_platform(c.domain, domains)]
+        cmap = _xhs_domain_cookie_dict_from_jar(matched, backend)
+        if not (cmap.get("a1") and cmap.get("web_session")):
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        try:
+            rb = _get_native_redbook()
+            client = rb.XhsClient(cmap, platform_id=backend, request_timeout=5.0)
+            try:
+                me = client.get_self_info()
+            finally:
+                client.close()
+            if isinstance(me, dict):
+                if me.get("guest") is True:
+                    base["logged_in"] = False
+                    base["status_text"] = "登录态已失效"
+                    return base
+                nick = str(me.get("nickname") or me.get("nick_name") or "").strip()
+                red_id = str(me.get("red_id") or me.get("redId") or me.get("user_id") or "").strip()
+                base["account_name"] = nick or (f"账号 {red_id}" if red_id else "已登录账号")
+                base["account_id"] = red_id
+                base["detail"] = f"小红书号：{red_id}" if red_id else ""
+        except Exception:
+            base["account_name"] = "已登录账号"
+        return base
+
+    if slot == "weibo":
+        vals = _request_cookie_values(jar, _WEIBO_SESSION_URL)
+        if not vals.get("SUB"):
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        try:
+            headers = {
+                "Accept": "application/json",
+                "User-Agent": DOUYIN_USER_AGENT,
+                "Referer": "https://weibo.com/",
+                "X-Requested-With": "XMLHttpRequest",
+            }
+            if vals.get("XSRF-TOKEN"):
+                headers["X-XSRF-TOKEN"] = vals["XSRF-TOKEN"]
+            opener = build_opener(HTTPCookieProcessor(jar), SafeRedirectHandler({"weibo.com", "www.weibo.com"}, ()))
+            with opener.open(Request(_WEIBO_SESSION_URL, headers=headers), timeout=5) as resp:
+                payload = json.loads(read_limited_response(resp, 256 * 1024))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, dict):
+                if data.get("login") is False:
+                    base["logged_in"] = False
+                    base["status_text"] = "登录态已失效"
+                    return base
+                user = data.get("user") if isinstance(data.get("user"), dict) else {}
+                nick = str(user.get("screen_name") or "").strip()
+                uid = str(data.get("uid") or user.get("idstr") or user.get("id") or "").strip()
+                base["account_name"] = nick or (f"微博用户 {uid}" if uid else "已登录账号")
+                base["account_id"] = uid
+                base["detail"] = f"UID：{uid}" if uid else ""
+        except Exception:
+            base["account_name"] = "已登录微博账号"
+        return base
+
+    if slot == "x":
+        auth_token, ct0 = _x_extract_tokens(jar)
+        if not auth_token:
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        twid_uid = ""
+        for c in jar:
+            if c.name == "twid" and c.value:
+                m = re.search(r"(\d{4,})", unquote(str(c.value)))
+                if m:
+                    twid_uid = m.group(1)
+                    break
+        if twid_uid:
+            base["account_id"] = twid_uid
+            base["detail"] = f"ID：{twid_uid}"
+        try:
+            if ct0:
+                headers = {
+                    "Authorization": _X_PUBLIC_BEARER,
+                    "x-csrf-token": ct0,
+                    "x-twitter-auth-type": "OAuth2Session",
+                    "x-twitter-active-user": "yes",
+                    "User-Agent": DOUYIN_USER_AGENT,
+                    "Referer": "https://x.com/",
+                }
+                opener = build_opener(HTTPCookieProcessor(jar), SafeRedirectHandler({"api.x.com", "x.com"}, (".x.com",)))
+                with opener.open(Request("https://api.x.com/1.1/account/settings.json", headers=headers), timeout=5) as resp:
+                    payload = json.loads(read_limited_response(resp, 256 * 1024))
+                screen_name = str((payload or {}).get("screen_name") or "").strip() if isinstance(payload, dict) else ""
+                if screen_name:
+                    base["account_name"] = f"@{screen_name}"
+                    base["account_id"] = screen_name
+                    base["detail"] = f"@{screen_name}" + (f" · ID：{twid_uid}" if twid_uid else "")
+        except Exception:
+            pass
+        if not base["account_name"]:
+            base["account_name"] = f"X 账号 ({twid_uid})" if twid_uid else "已登录 X 账号"
+        return base
+
+    if slot == "bilibili":
+        if not _bili_has_login_cookie(jar):
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        dede_uid = next((str(c.value) for c in jar if c.name == "DedeUserID" and c.value), "")
+        if dede_uid:
+            base["account_id"] = dede_uid
+            base["detail"] = f"UID：{dede_uid}"
+        try:
+            opener = build_opener(HTTPCookieProcessor(jar))
+            req = Request(
+                "https://api.bilibili.com/x/web-interface/nav",
+                headers={"User-Agent": DOUYIN_USER_AGENT, "Referer": "https://www.bilibili.com/"},
+            )
+            with opener.open(req, timeout=5) as resp:
+                payload = json.loads(read_limited_response(resp, 256 * 1024))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, dict):
+                if data.get("isLogin") is False:
+                    base["logged_in"] = False
+                    base["status_text"] = "登录态已失效"
+                    return base
+                uname = str(data.get("uname") or "").strip()
+                mid = str(data.get("mid") or dede_uid).strip()
+                vip = str(((data.get("vipLabel") or {}).get("text")) or "").strip()
+                base["account_name"] = uname or (f"B站用户 {mid}" if mid else "已登录账号")
+                base["account_id"] = mid
+                base["detail"] = " · ".join(p for p in (f"UID：{mid}" if mid else "", vip) if p)
+        except Exception:
+            if not base["account_name"]:
+                base["account_name"] = f"B站账号 ({dede_uid})" if dede_uid else "已登录 B站账号"
+        return base
+
+    return base
+
+
+def fetch_platform_account_profiles(*, refresh: bool = False) -> list[dict]:
+    """Return active logged-in account identity for all 6 platform slots."""
+    slots = (
+        ("douyin", "抖音"),
+        ("xiaohongshu", "小红书（国内）"),
+        ("rednote", "RedNote（海外）"),
+        ("weibo", "微博"),
+        ("x", "X"),
+        ("bilibili", "B站"),
+    )
+    meta = _read_cookie_meta()
+    results_by_slot: dict[str, dict] = {}
+    to_probe: list[tuple[str, str, Path, dict, str]] = []
+
+    for slot, label in slots:
+        jar_path = platform_cookie_jar(slot)
+        if slot == "rednote" and not jar_path.is_file():
+            legacy = platform_cookie_jar("xiaohongshu")
+            if legacy.is_file():
+                jar_path = legacy
+        info = meta.get(slot) if isinstance(meta.get(slot), dict) else {}
+        fp = _cookie_file_fingerprint(jar_path) if jar_path.is_file() else ""
+        if not fp:
+            results_by_slot[slot] = {
+                "platform": slot,
+                "label": label,
+                "logged_in": False,
+                "account_name": "",
+                "account_id": "",
+                "detail": "",
+                "source": "",
+                "source_label": "",
+                "status_text": "未登录",
+                "checked_at": "",
+            }
+            continue
+        cached = info.get("account_profile") if isinstance(info.get("account_profile"), dict) else None
+        if not refresh and cached and cached.get("_fp") == fp:
+            entry = {k: v for k, v in cached.items() if k != "_fp"}
+            entry["platform"] = slot
+            entry["label"] = label
+            results_by_slot[slot] = entry
+            continue
+        to_probe.append((slot, label, jar_path, info, fp))
+
+    if to_probe:
+        with ThreadPoolExecutor(max_workers=min(6, len(to_probe)), thread_name_prefix="acct-probe") as pool:
+            futs = {
+                pool.submit(_probe_single_platform_account, slot, label, jar_path, info): (slot, fp)
+                for slot, label, jar_path, info, fp in to_probe
+            }
+            updated_meta = False
+            with _ACCOUNT_PROFILE_CACHE_LOCK:
+                fresh_meta = _read_cookie_meta()
+                for fut, (slot, fp) in futs.items():
+                    try:
+                        prof = fut.result(timeout=7)
+                    except Exception:
+                        prof = {
+                            "platform": slot,
+                            "label": dict(slots)[slot],
+                            "logged_in": True,
+                            "account_name": "已登录账号",
+                            "account_id": "",
+                            "detail": "",
+                            "source": "",
+                            "source_label": "已保存登录态",
+                            "status_text": "已登录",
+                            "checked_at": utc_now(),
+                        }
+                    results_by_slot[slot] = prof
+                    slot_meta = fresh_meta.get(slot) if isinstance(fresh_meta.get(slot), dict) else {}
+                    slot_meta["account_profile"] = {**prof, "_fp": fp}
+                    fresh_meta[slot] = slot_meta
+                    updated_meta = True
+                if updated_meta:
+                    try:
+                        write_json(cookie_meta_path(), fresh_meta)
+                    except OSError:
+                        pass
+
+    return [results_by_slot[slot] for slot, _ in slots]
 
 
 def load_saved_platform_cookies(platform: str):
@@ -3081,7 +3407,7 @@ def load_saved_platform_cookies(platform: str):
         else:
             raise ArchiveError(
                 "platform_cookies_missing",
-                "尚未同步该平台的登录状态。请通过「应用内登录」完成登录，再点「同步登录」。",
+                "尚未导入该平台的内置/同步登录态。请点击「应用内窗口登录」或「Edge/Chrome 插件」同步，也可点击「手动导入」。",
                 69,
             )
     try:
@@ -3101,7 +3427,7 @@ def load_saved_platform_cookies(platform: str):
         msg = (
             "已保存的登录态中没有找到 RedNote（rednote.com）的有效 Cookie，请在登录区选择「RedNote（海外）」重新同步。"
             if platform == "rednote"
-            else "已保存的登录状态中没有找到该平台的有效 Cookie。请在「应用内登录」重新登录并同步。"
+            else "已保存的登录态中没有找到该平台的有效 Cookie，请重新通过「应用内窗口登录」或「Edge/Chrome 插件」同步。"
         )
         raise ArchiveError("platform_cookies_missing", msg, 69)
     return filtered
@@ -3128,8 +3454,15 @@ def _save_partitioned_xhs_cookies(xhs_jar, rednote_jar, root: Path, *, source: s
     return saved_total, counts
 
 
-def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, source_browser: str = "builtin",
-                         async_resume: bool = False, mobile_sync: bool = False) -> dict:
+def save_webview_cookies(
+    platform: str,
+    raw_cookies: list[dict],
+    root: Path,
+    *,
+    source_browser: str = "builtin",
+    async_resume: bool = False,
+    mobile_sync: bool = False,
+) -> dict:
     from email.utils import parsedate_to_datetime
     domains = PLATFORM_COOKIE_DOMAINS.get(platform)
     if not domains or platform not in COOKIE_PLATFORMS:
@@ -3144,16 +3477,26 @@ def save_webview_cookies(platform: str, raw_cookies: list[dict], root: Path, *, 
         path = str(item.get("path") or "/") or "/"
         expires = None
         raw_exp = item.get("expires")
-        if isinstance(raw_exp, (int, float)) and raw_exp > 0:
+        if isinstance(raw_exp, (int, float)) and raw_exp > 86400:
             expires = int(raw_exp)
         elif isinstance(raw_exp, str) and raw_exp.strip():
+            exp_text = raw_exp.strip()
+            dt = None
             try:
-                dt = parsedate_to_datetime(raw_exp.strip())
-                ts = int(dt.timestamp())
-                if ts > 86400:
-                    expires = ts
+                dt = parsedate_to_datetime(exp_text)
             except (TypeError, ValueError, OSError):
-                expires = None
+                try:
+                    iso_text = exp_text[:-1] + "+00:00" if exp_text.endswith("Z") else exp_text
+                    dt = datetime.fromisoformat(iso_text)
+                except (TypeError, ValueError, OSError):
+                    dt = None
+            if dt is not None:
+                try:
+                    ts = int(dt.timestamp())
+                    if ts > 86400:
+                        expires = ts
+                except (TypeError, ValueError, OSError):
+                    expires = None
         cookie = _make_cookie(
             name,
             value,
@@ -3551,7 +3894,10 @@ class ShareDestination(Exception):
 
 
 def _share_destination(url: str, platform: str) -> str | None:
-    normalized, detected = submission_url(url)
+    try:
+        normalized, detected = submission_url(url)
+    except ArchiveError:
+        return None
     parsed = _split_url(normalized)
     if detected != platform or parsed.hostname in SHARE_SHORT_HOSTS[platform]:
         return None
@@ -3562,7 +3908,7 @@ def _share_destination(url: str, platform: str) -> str | None:
 
 def resolve_transparent_core_url(url: str, platform: str) -> str:
     short_hosts = SHARE_SHORT_HOSTS.get(platform)
-    if not short_hosts or _split_url(url).hostname not in short_hosts:
+    if not short_hosts or (_split_url(url).hostname or "").lower() not in short_hosts:
         return url
     roots = {
         "bilibili": {"bilibili.com"},
@@ -3573,8 +3919,14 @@ def resolve_transparent_core_url(url: str, platform: str) -> str:
     }[platform]
 
     class ShareRedirectHandler(SafeRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+            resolved = urljoin(req.full_url, newurl)
+            parsed = _split_url(resolved)
+            if parsed.scheme == "http":
+                host = (parsed.hostname or "").rstrip(".").lower()
+                if host_allowed(host, self.exact_hosts, self.suffixes):
+                    resolved = urlunsplit(("https", parsed.netloc.lower(), parsed.path or "/", parsed.query, ""))
+            request = super().redirect_request(req, fp, code, msg, headers, resolved)
             if request:
                 destination = _share_destination(request.full_url, platform)
                 if destination:
@@ -3590,6 +3942,19 @@ def resolve_transparent_core_url(url: str, platform: str) -> str:
             destination = _share_destination(response.geturl(), platform)
             if destination:
                 return destination
+            if hasattr(response, "read"):
+                raw_snippet = response.read(64 * 1024)
+                snippet = html.unescape(raw_snippet.decode("utf-8", errors="replace")).replace(r"\/", "/")
+                for match in SHARED_LINK_RE.finditer(snippet):
+                    cand = match.group().rstrip(".,!?;:)]}」』…")
+                    if cand.startswith("http://"):
+                        cp = _split_url(cand)
+                        ch = (cp.hostname or "").rstrip(".").lower()
+                        if host_allowed(ch, roots, tuple("." + root for root in sorted(roots))):
+                            cand = urlunsplit(("https", cp.netloc.lower(), cp.path or "/", cp.query, ""))
+                    destination = _share_destination(cand, platform)
+                    if destination:
+                        return destination
     except ShareDestination as result:
         return result.url
     except HTTPError as error:
@@ -3616,6 +3981,8 @@ def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, u
         legacy_jar = platform_cookie_jar("xiaohongshu")
         if legacy_jar.is_file():
             cookie_jar = legacy_jar
+    media_ops = _get_media_ops()
+    native_media = media_ops.is_native_media_active()
     options = {
         "cachedir": False,
         "continuedl": True,
@@ -3625,7 +3992,6 @@ def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, u
         "format_sort_force": True,
         "format": "bestvideo[ext=mp4][height>=720]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio/best[ext=mp4]/best",
         "fragment_retries": 3,
-        "ffmpeg_location": require_executable("WECHAT_FFMPEG", "ffmpeg"),
         "merge_output_format": "mp4",
         "logger": SilentCookieLogger(),
         "noplaylist": True,
@@ -3637,6 +4003,12 @@ def download_with_transparent_core(url: str, platform: str, work_dir: Path, *, u
         "socket_timeout": 30,
         "no_warnings": True,
     }
+    if native_media:
+        options["hls_prefer_native"] = True
+        options["fixup"] = "detect_or_warn"
+        media_ops.install_inprocess_ytdlp_hooks()
+    else:
+        options["ffmpeg_location"] = require_executable("WECHAT_FFMPEG", "ffmpeg")
     if use_cookies and cookie_jar.is_file():
         options["cookiefile"] = str(cookie_jar)
     try:
@@ -3778,6 +4150,12 @@ def _mark_media_valid(video: Path) -> None:
 def ensure_video_readable(video: Path) -> None:
     if _is_media_valid_cached(video):
         return
+    native = _get_media_ops().probe_video_native(video)
+    if native is not None:
+        if not native.get("readable"):
+            raise ArchiveError("invalid_video", "下载结果不是可读取的视频。", 69)
+        _mark_media_valid(video)
+        return
     ffprobe = sibling_executable(require_executable("WECHAT_FFMPEG", "ffmpeg"), "ffprobe")
     result = run_background_process(
         [
@@ -3820,6 +4198,19 @@ def video_rank(quality):
 
 
 def probe_video_file(video):
+    native = _get_media_ops().probe_video_native(video)
+    if native is not None:
+        if not native.get("readable") or not native.get("width") or not native.get("height"):
+            raise ArchiveError("invalid_video", "视频文件无法确认实际画质。", 69)
+        _mark_media_valid(video)
+        return {
+            "width": positive_number(native.get("width")),
+            "height": positive_number(native.get("height")),
+            "codec": native.get("codec"),
+            "fps": float(native.get("fps") or 0.0),
+            "bitrate": positive_number(native.get("bitrate")),
+            "bytes": positive_number(native.get("bytes")) or video.stat().st_size,
+        }
     ffprobe = sibling_executable(require_executable("WECHAT_FFMPEG", "ffmpeg"), "ffprobe")
     result = run_background_process(
         [ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "v:0",
@@ -4075,12 +4466,14 @@ def finalize_video_content(
         cover.unlink(missing_ok=True)
     if not cover.is_file():
         try:
-            ffmpeg = require_executable("WECHAT_FFMPEG", "ffmpeg")
-            run_background_process(
-                [ffmpeg, "-y", "-ss", "00:00:00.500", "-i", str(video),
-                 "-frames:v", "1", "-q:v", "2", str(cover)],
-                capture_output=True, timeout=20,
-            )
+            native_cover = _get_media_ops().extract_video_cover_native(video, cover, at_seconds=0.5)
+            if native_cover is None:
+                ffmpeg = require_executable("WECHAT_FFMPEG", "ffmpeg")
+                run_background_process(
+                    [ffmpeg, "-y", "-ss", "00:00:00.500", "-i", str(video),
+                     "-frames:v", "1", "-q:v", "2", str(cover)],
+                    capture_output=True, timeout=20,
+                )
         except Exception:
             pass
     if cover.is_file() and cover.stat().st_size > 500:
@@ -4158,13 +4551,7 @@ def positive_number(value):
 
 
 def image_size(source):
-    from PIL import Image
-    if isinstance(source, bytes):
-        source = BytesIO(source)
-    with Image.open(source) as image:
-        size = image.size
-        image.load()
-    return size
+    return _get_media_ops().image_size(source)
 
 
 def matches_dimensions(size, expected):
@@ -5411,7 +5798,7 @@ def douyin_api_request(endpoint: str, query: dict, jar, referer: str) -> Request
     values = _request_cookie_values(jar, endpoint)
     uifid = values.get("UIFID") or values.get("UIFID_TEMP")
     if not uifid:
-        raise ArchiveError("reauthentication_required", "抖音登录信息缺少有效 UIFID，请在「应用内登录」重新同步。", 69)
+        raise ArchiveError("reauthentication_required", "抖音登录态缺少有效 UIFID，请重新登录抖音并同步 Cookie。", 69)
     params = {k: str(v) for k, v in query.items() if k not in {"uifid", "timestamp", "x-secsdk-web-signature"}}
     timestamp = str(int(time.time()))
     params.update(uifid=uifid, timestamp=timestamp)
@@ -5537,7 +5924,7 @@ def douyin_creator_inventory(url: str, *, cookie_jar=None, include_profile=True,
                 "platform": "PC",
             }
             payload = read_douyin_response(opener, lambda: douyin_api_request(
-                _DOUYIN_INVENTORY_URL, query, jar, referer), "作者作品列表")
+                "https://www.douyin.com/aweme/v1/web/aweme/post/", query, jar, referer), "作者作品列表")
             if payload.get("status_code") != 0:
                 raise ArchiveError("reauthentication_required", "抖音登录态已失效或触发平台验证。", 69)
             posts = payload.get("aweme_list") or []
@@ -5632,19 +6019,120 @@ def prepare_runtime(group):
     return None
 
 
+_REDBOOK_NATIVE_MOD = None
+_REDBOOK_NATIVE_LOCK = threading.Lock()
+_MEDIA_OPS_MOD = None
+_MEDIA_OPS_LOCK = threading.Lock()
+
+
+def _get_media_ops():
+    global _MEDIA_OPS_MOD
+    with _MEDIA_OPS_LOCK:
+        if _MEDIA_OPS_MOD is not None:
+            return _MEDIA_OPS_MOD
+        for mod_name in ("core.media_ops", "media_ops"):
+            existing = sys.modules.get(mod_name)
+            if existing is not None:
+                _MEDIA_OPS_MOD = existing
+                return existing
+        try:
+            from core import media_ops as mod  # type: ignore[import-not-found]
+            _MEDIA_OPS_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        try:
+            import media_ops as mod  # type: ignore[import-not-found]
+            _MEDIA_OPS_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        sibling = Path(__file__).resolve().parent / "media_ops.py"
+        if sibling.is_file():
+            spec = importlib.util.spec_from_file_location("media_ops", str(sibling))
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = mod
+                try:
+                    spec.loader.exec_module(mod)
+                except Exception:
+                    sys.modules.pop(spec.name, None)
+                    raise
+                _MEDIA_OPS_MOD = mod
+                return mod
+        raise ArchiveError("media_ops_missing", "未找到媒体适配模块 media_ops.py。", 69)
+
+
+def _use_native_redbook() -> bool:
+    flag = os.environ.get("WECHAT_REDBOOK_NATIVE", "").strip().lower()
+    if flag in {"0", "false", "no"}:
+        return False
+    if flag in {"1", "true", "yes"}:
+        return True
+    # Pure-Python redbook_native is now the default across iOS, Android, and Windows
+    # (eliminating Node.js + node_modules while maintaining 100% protocol parity).
+    return True
+
+
+def _get_native_redbook():
+    global _REDBOOK_NATIVE_MOD
+    with _REDBOOK_NATIVE_LOCK:
+        if _REDBOOK_NATIVE_MOD is not None:
+            return _REDBOOK_NATIVE_MOD
+        for mod_name in ("core.redbook_native", "redbook_native"):
+            existing = sys.modules.get(mod_name)
+            if existing is not None:
+                _REDBOOK_NATIVE_MOD = existing
+                return existing
+        try:
+            from core import redbook_native as mod  # type: ignore[import-not-found]
+            _REDBOOK_NATIVE_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        try:
+            import redbook_native as mod  # type: ignore[import-not-found]
+            _REDBOOK_NATIVE_MOD = mod
+            return mod
+        except ImportError:
+            pass
+        sibling = Path(__file__).resolve().parent / "redbook_native.py"
+        if sibling.is_file():
+            spec = importlib.util.spec_from_file_location("redbook_native", str(sibling))
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[spec.name] = mod
+                try:
+                    spec.loader.exec_module(mod)
+                except Exception:
+                    sys.modules.pop(spec.name, None)
+                    raise
+                _REDBOOK_NATIVE_MOD = mod
+                return mod
+        raise ArchiveError(
+            "xiaohongshu_full_backend_missing",
+            "未找到纯 Python 小红书后端 redbook_native.py。",
+            69,
+        )
+
+
 def _redbook_command() -> list[str]:
+    if _use_native_redbook():
+        _get_native_redbook()
+        return ["native:redbook"]
     prepare_runtime("node")
     configured = os.environ.get("WECHAT_REDBOOK_CLI", "").strip()
     candidates = [configured] if configured else []
-    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+    if os.name == "nt":
+        data_root = local_data_root()
         candidates.append(
-            str(Path(os.environ["LOCALAPPDATA"]) / "wechat-archive" / "tools" / "redbook" / "node_modules" / ".bin" / "redbook.cmd")
+            str(data_root / "tools" / "redbook" / "node_modules" / ".bin" / "redbook.cmd")
         )
         # Prefer the real JS entry point when the npm-generated .cmd shim is
         # unreadable/blocked by Windows security software.  This is equivalent
         # to invoking the shim and avoids a misleading "WinError 5".
         candidates.append(
-            str(Path(os.environ["LOCALAPPDATA"]) / "wechat-archive" / "tools" / "redbook" / "node_modules" / "@lucasygu" / "redbook" / "dist" / "cli.js")
+            str(data_root / "tools" / "redbook" / "node_modules" / "@lucasygu" / "redbook" / "dist" / "cli.js")
         )
     candidates.extend(["redbook.cmd", "redbook.exe", "redbook"])
     for candidate in candidates:
@@ -5672,17 +6160,14 @@ def _redbook_command() -> list[str]:
                     cli_exists = False
                 if cli_exists and node:
                     return [node, str(cli)]
-            if path.suffix.lower() == ".js":
-                configured_node = os.environ.get("WECHAT_NODE")
-                node = ((shutil.which(configured_node) if configured_node else None)
-                        or shutil.which("node.exe") or shutil.which("node"))
+            if os.name == "nt" and path.suffix.lower() == ".js":
+                node = shutil.which("node.exe") or shutil.which("node")
                 if node:
                     return [node, str(path)]
-                continue
             return [str(path)]
     raise ArchiveError(
         "xiaohongshu_full_backend_missing",
-        "未找到小红书的下载组件，请重新安装完整的应用。",
+        "未找到小红书全量分页后端 redbook。请先运行 Install-XiaohongshuBackend.ps1。",
         69,
     )
 
@@ -5777,6 +6262,10 @@ def invalidate_redbook_cache():
     with _REDBOOK_NOTE_CACHE_LOCK:
         _REDBOOK_NOTE_CACHE.clear()
         _REDBOOK_NOTE_TIMES.clear()
+    with _REDBOOK_NATIVE_LOCK:
+        native_mod = _REDBOOK_NATIVE_MOD
+    if native_mod is not None:
+        native_mod.get_default_backend().clear_cache()
 
 
 def _extract_saved_xhs_cookies_for_backend(backend: str) -> dict[str, str]:
@@ -6191,6 +6680,35 @@ def _redbook_read_note(url: str, browser: str | None = None) -> dict:
                 _REDBOOK_NOTE_CACHE[cache_key] = page_note
                 _REDBOOK_NOTE_TIMES[cache_key] = time.monotonic()
             return page_note
+
+    if _use_native_redbook():
+        cookie_dict = _load_xhs_domain_cookies(browser, backend)
+        cookie_file = None if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else _resolve_xhs_cookie_file(browser, backend)
+        if not (cookie_dict.get("a1") and cookie_dict.get("web_session")) and cookie_file is None:
+            raise _redbook_missing_cookie_error(backend)
+        resp = _get_native_redbook().get_default_backend().read_note(
+            {
+                "url": normalized,
+                "platform": backend,
+                "cookies": cookie_dict if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else None,
+                "cookieFile": str(cookie_file) if cookie_file else "",
+                "api": True,
+            },
+            timeout=float(operation_wait(35) or 35),
+        )
+        if resp.get("ok") and isinstance(resp.get("note"), dict):
+            payload = resp["note"]
+            if payload.get("note_id") or payload.get("noteId") or payload.get("id"):
+                with _REDBOOK_NOTE_CACHE_LOCK:
+                    _REDBOOK_NOTE_CACHE[cache_key] = payload
+                    _REDBOOK_NOTE_TIMES[cache_key] = time.monotonic()
+                return payload
+            raise ArchiveError("xiaohongshu_detail_invalid", "小红书详情接口返回的数据缺少作品标识。", 69)
+        _raise_if_redbook_daemon_auth_error(resp, backend)
+        err_msg = str(resp.get("error") or "")
+        if re.search(r"(?i)fetch failed|timeout|timed out|connection|reset", err_msg):
+            raise ArchiveError("xiaohongshu_detail_network", "小红书作品详情网络请求失败或超时。", 69)
+        raise ArchiveError("xiaohongshu_detail_failed", "小红书详情接口读取失败，请使用可打开的作品分享链接重试。", 69)
 
     cookie_file = _resolve_xhs_cookie_file(browser, backend)
     if browser in {"builtin", "edge"} and cookie_file is None:
@@ -6750,6 +7268,59 @@ def _xiaohongshu_full_inventory_inner(
         fast = _xiaohongshu_profile_html_inventory(url, browser, backend, known_ids=known_ids, require_overlap=True)
         if fast is not None:
             return fast
+    if _use_native_redbook():
+        cookie_dict = _load_xhs_domain_cookies(browser, backend)
+        cookie_file = None if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else _resolve_xhs_cookie_file(browser, backend)
+        if not (cookie_dict.get("a1") and cookie_dict.get("web_session")) and cookie_file is None:
+            raise _redbook_missing_cookie_error(backend)
+        if known_ids:
+            remaining_budget = operation_wait(55)
+            max_duration_ms = max(5000, int(((remaining_budget if remaining_budget is not None else 55.0) - 3.5) * 1000))
+            timeout = float(remaining_budget if remaining_budget is not None else 55.0)
+        else:
+            remaining_budget = operation_wait(1800)
+            max_duration_ms = (
+                max(6000, int((remaining_budget - 4.0) * 1000))
+                if remaining_budget is not None and remaining_budget < 120
+                else 0
+            )
+            timeout = float(remaining_budget if remaining_budget is not None else (120.0 if target_ids else 1800.0))
+        resp = _get_native_redbook().get_default_backend().user_posts(
+            {
+                "url": url,
+                "platform": backend,
+                "cookies": cookie_dict if (cookie_dict.get("a1") and cookie_dict.get("web_session")) else None,
+                "cookieFile": str(cookie_file) if cookie_file else "",
+                "targetIds": sorted(target_ids) if target_ids else [],
+                "knownIds": [str(item) for item in known_ids if item],
+                "withProfile": bool(include_profile and not target_ids),
+                "delayMs": 250 if known_ids else 220,
+                "maxDurationMs": max_duration_ms,
+            },
+            timeout=max(5.0, timeout),
+        )
+        if resp.get("ok") and isinstance(resp.get("data"), dict):
+            return _xiaohongshu_payload_to_inventory(
+                resp["data"],
+                url,
+                backend,
+                browser,
+                known_ids=known_ids,
+                backend_tag="redbook-native",
+            )
+        _raise_if_redbook_daemon_auth_error(resp, backend)
+        logging.warning(
+            "xhs native user-posts error platform=%s code=%s status=%s detail=%s",
+            backend,
+            resp.get("code"),
+            resp.get("status"),
+            _redbook_safe_backend_text(str(resp.get("error") or "")),
+        )
+        raise ArchiveError(
+            "xiaohongshu_full_inventory_failed",
+            "小红书作品列表读取失败。请确认作者主页能在所选浏览器正常打开，并复制包含查询参数的完整链接。",
+            69,
+        )
     cleanup_cookie_file = False
     if known_ids:
         cookie_file = _resolve_xhs_cookie_file(browser, backend)
@@ -7150,8 +7721,12 @@ def _weibo_opener(cookie_jar=None):
 
 
 def _confirm_mobile_weibo_login(jar):
-    headers = {"Accept": "application/json", "User-Agent": DOUYIN_USER_AGENT, "Referer": "https://weibo.com/",
-               "X-Requested-With": "XMLHttpRequest"}
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": DOUYIN_USER_AGENT,
+        "Referer": "https://weibo.com/",
+        "X-Requested-With": "XMLHttpRequest",
+    }
     xsrf = _request_cookie_values(jar, _WEIBO_SESSION_URL).get("XSRF-TOKEN")
     if xsrf:
         headers["X-XSRF-TOKEN"] = xsrf
@@ -9293,7 +9868,7 @@ _X_GRAPHQL_FEATURES = {
 
 
 def _x_query_cache_path() -> Path:
-    base = Path(os.environ.get("WORKS_ASSISTANT_DATA") or Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "WorksDownloader")
+    base = local_data_root()
     return base / "x-graphql-ops.json"
 
 
@@ -11596,8 +12171,6 @@ def safe_subprocess_environment() -> dict[str, str]:
     allowed = {key.upper() for key in SAFE_SUBPROCESS_ENV_KEYS}
     environment = {key: value for key, value in os.environ.items() if key.upper() in allowed}
     environment["PYTHONIOENCODING"] = "utf-8"
-    if os.environ.get("WORKS_ANDROID"):
-        environment["LD_LIBRARY_PATH"] = os.environ.get("LD_LIBRARY_PATH", "")
     return environment
 
 
@@ -12041,6 +12614,7 @@ def self_check(root: Path) -> dict:
         from yt_dlp import YoutubeDL  # type: ignore[import-not-found]  # noqa: F401
     except ImportError as exc:
         raise ArchiveError("transparent_core_invalid", "透明派生核心无法加载。", 69) from exc
+    media_ops = _get_media_ops()
     model = Path(os.environ.get("WECHAT_WHISPER_MODEL", "").strip() or root / "models" / "ggml-small.bin").expanduser()
     return {
         "ok": True,
@@ -12054,7 +12628,7 @@ def self_check(root: Path) -> dict:
         "archive_root": str(root),
         "enabled": os.environ.get("WECHAT_ARCHIVE_ENABLED", "").strip().lower() in {"1", "true", "yes"},
         "transparent_core": str(core),
-        "ffmpeg": shutil.which("ffmpeg"),
+        "ffmpeg": media_ops.backend_label() if media_ops.is_native_media_active() else shutil.which("ffmpeg"),
         "whisper_cli": shutil.which("whisper-cli"),
         "whisper_model": str(model) if model.is_file() else None,
     }

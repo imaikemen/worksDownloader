@@ -511,9 +511,11 @@ class CoreZeroSubprocessIntegrationTests(unittest.TestCase):
                 )
             self.assertEqual(ctx.exception.code, "reauthentication_required")
 
-    def test_default_windows_mode_unchanged(self):
+    def test_default_windows_mode_uses_native_and_allows_opt_out(self):
         env_clean = {k: v for k, v in os.environ.items() if k not in {"WORKS_IOS", "WECHAT_REDBOOK_NATIVE"}}
         with patch.dict(os.environ, env_clean, clear=True):
+            self.assertTrue(CORE._use_native_redbook())
+        with patch.dict(os.environ, {**env_clean, "WECHAT_REDBOOK_NATIVE": "0"}, clear=True):
             self.assertFalse(CORE._use_native_redbook())
 
 

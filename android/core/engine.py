@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""在应用进程中调用随包提供的媒体归档核心。"""
+"""
+下载引擎：直接复用内置媒体归档核心模块（core/media_archive.py）。
+支持作者主页全量盘点、单作品精确解析、原画质校验与跨重启断点续传。
+"""
 
 import hashlib
 import os
@@ -16,7 +19,6 @@ import importlib.util
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import build_opener
 from pathlib import Path
-from io import BytesIO
 from http.cookiejar import CookieJar
 from weakref import WeakKeyDictionary
 
@@ -45,9 +47,16 @@ def serialized_context(fn):
 
 # ---- 常量（可被外部覆盖） ----
 _HERE = Path(__file__).resolve().parent
-SKILL_SCRIPT = Path(os.environ.get("WECHAT_ARCHIVE_SCRIPT") or _HERE / "wechat-archive" / "scripts" / "wechat_archive.py")
-_EXPLICIT_ROOT = os.environ.get("WECHAT_ARCHIVE_ROOT", "").strip()
+_CANDIDATES = [
+    _HERE / "core" / "media_archive.py",
+]
+CORE_SCRIPT = Path(os.environ.get("WORKS_ARCHIVE_SCRIPT", "")) if os.environ.get("WORKS_ARCHIVE_SCRIPT") else next(
+    (p for p in _CANDIDATES if p.is_file()), _CANDIDATES[0]
+)
+SKILL_SCRIPT = CORE_SCRIPT
+_EXPLICIT_ROOT = (os.environ.get("WORKS_ARCHIVE_ROOT") or os.environ.get("WECHAT_ARCHIVE_ROOT") or "").strip()
 def _default_download_dir() -> Path:
+    r"""选择跨机器通用的默认下载根目录：Windows 优先首个非系统固定盘的 <盘符>:\WorksDownloader，否则回退系统盘。"""
     if os.name == "nt":
         import ctypes
         import string
@@ -62,8 +71,8 @@ def _default_download_dir() -> Path:
                 continue
         non_system = [d for d in fixed_drives if d.upper() != system_drive]
         chosen = non_system[0] if non_system else (fixed_drives[0] if fixed_drives else system_drive)
-        return Path(f"{chosen}\\workdownloader")
-    return Path.home() / "Downloads" / "workdownloader"
+        return Path(f"{chosen}\\WorksDownloader")
+    return Path.home() / "Downloads" / "WorksDownloader"
 
 
 _DEFAULT_DOWNLOAD_DIR = _default_download_dir()
@@ -297,15 +306,11 @@ class EngineError(Exception):
 
 
 def _load_module():
-    """动态加载 skill 的 wechat_archive.py 为模块。"""
+    """加载随应用发布的媒体归档核心。"""
     if not SKILL_SCRIPT.is_file():
-        raise EngineError(f"找不到 skill 核心脚本：{SKILL_SCRIPT}\n请确认 skill 已安装。")
+        raise EngineError(f"找不到媒体归档核心：{SKILL_SCRIPT}\n请检查程序文件是否完整。")
     spec = importlib.util.spec_from_file_location("wechat_archive_core", str(SKILL_SCRIPT))
     mod = importlib.util.module_from_spec(spec)
-    # 核心脚本依赖 vendor/transparent-core 里的 yt_dlp，需要把该目录加入 sys.path
-    vendor_core = SKILL_SCRIPT.parents[2] / "vendor" / "transparent-core"
-    if vendor_core.is_dir() and str(vendor_core) not in sys.path:
-        sys.path.insert(0, str(vendor_core))
     assert spec.loader
     spec.loader.exec_module(mod)
     mod.operation_wait = app_runtime.operation_timeout
@@ -348,6 +353,10 @@ def get_mod():
     return _MOD
 
 
+def _get_media_ops():
+    return get_mod()._get_media_ops()
+
+
 def self_check():
     try:
         if not bundled_runtime.warm():
@@ -362,8 +371,16 @@ def self_check():
             redbook = mod._redbook_command()
         except Exception:
             redbook = None
+        media_ops = mod._get_media_ops()
+        if media_ops.is_native_media_active():
+            native_label = media_ops.backend_label()
+            ffmpeg_val = native_label
+            ffprobe_val = native_label
+        else:
+            ffmpeg_val = shutil.which("ffmpeg")
+            ffprobe_val = shutil.which("ffprobe")
         result.update(app_version=app_runtime.VERSION, log_dir=str(app_runtime.DATA_DIR / "logs"),
-                      ffmpeg=shutil.which("ffmpeg"), ffprobe=shutil.which("ffprobe"), redbook=bool(redbook))
+                      ffmpeg=ffmpeg_val, ffprobe=ffprobe_val, redbook=bool(redbook))
         result["download_ready"] = bool(result["ffmpeg"] and result["ffprobe"] and redbook)
         return result
     except Exception as exc:  # noqa: BLE001
@@ -418,12 +435,19 @@ def _x_pagination_public(creator: dict) -> dict | None:
 
 def inspect_creator(url: str, browser: str | None = None, *, guest_only=False):
     mod = get_mod()
-    url, platform = mod.shared_submission_url(url)
+    try:
+        url, platform = mod.shared_submission_url(url)
+    except mod.ArchiveError as shared_err:
+        try:
+            url, platform = mod.submission_url(url)
+        except mod.ArchiveError:
+            raise shared_err
     url = mod.resolve_transparent_core_url(url, platform)
     url, platform = mod.submission_url(url)
     root = get_archive_root(platform)
     prepare_archive_root(root, platform)
-    browser = (browser or "builtin").strip().lower()
+    default_browser = "builtin" if (os.environ.get("WORKS_IOS") == "1" or os.environ.get("WORKS_ANDROID") == "1") else "firefox"
+    browser = (browser or default_browser).strip().lower()
     is_profile = mod.is_creator_profile_url(url, platform)
     if guest_only:
         if platform == "bilibili":
@@ -512,7 +536,8 @@ def _inspect_douyin_with_browser(mod, url, root, browser, *, single_work=False):
         except mod.ArchiveError as cached_error:
             if cached_error.code not in {"reauthentication_required", "douyin_empty_response"}:
                 raise
-            raise EngineError("抖音登录状态无法用于盘点。请在「应用内登录」重新登录并同步，再试一次。") from cached_error
+            raise EngineError("读取所选浏览器的抖音登录态失败，缓存也无法盘点。请确认浏览器已登录，"
+                              "再点击「导入浏览器 Cookie」或重新盘点。") from cached_error
     result = inspect(url, root, douyin_jar=jar)
     app_runtime.operation_timeout()
     if result.get("ok"):
@@ -540,7 +565,8 @@ def _inspect_weibo_with_browser(mod, url, root, browser, *, single_work=False):
         except mod.ArchiveError as cached_error:
             if cached_error.code not in {"reauthentication_required", "weibo_api_failed"}:
                 raise
-            raise EngineError("微博登录状态无法用于盘点。请在「应用内登录」重新登录并同步，再试一次。") from cached_error
+            raise EngineError("读取所选浏览器的微博登录态失败，缓存也无法盘点。请确认浏览器已登录微博，"
+                              "再点击「导入浏览器 Cookie」或重新盘点。") from cached_error
     result = inspect(url, root, weibo_jar=jar)
     app_runtime.operation_timeout()
     if result.get("ok"):
@@ -575,7 +601,8 @@ def _inspect_x_with_browser(mod, url, root, browser, *, single_work=False):
         except mod.ArchiveError as cached_error:
             if cached_error.code not in {"reauthentication_required", "x_api_failed"}:
                 raise
-            raise EngineError("X 登录状态无法用于盘点。请在「应用内登录」重新登录并同步，再试一次。") from cached_error
+            raise EngineError("读取所选浏览器的 X 登录态失败，缓存也无法盘点。请确认浏览器已登录 x.com，"
+                              "再点击「导入浏览器 Cookie」或重新盘点。") from cached_error
     result = inspect(url, root, x_jar=jar)
     app_runtime.operation_timeout()
     if result.get("ok"):
@@ -849,17 +876,6 @@ def work_media_view(job_id, item_id):
         for part in parts]}
 
 
-def preview_jpeg(source, size):
-    from PIL import Image, ImageOps
-
-    thumb = BytesIO()
-    with Image.open(source) as original:
-        image = ImageOps.exif_transpose(original)
-        image.thumbnail(size)
-        image.convert("RGB").save(thumb, "JPEG", quality=85)
-    return thumb.getvalue(), "image/jpeg"
-
-
 def work_media_preview(job_id, item_id, part_id, motion):
     platform, _, source, parts = _media_snapshot(job_id, item_id)
     part = next((row for row in parts if row["id"] == part_id), {})
@@ -875,9 +891,9 @@ def work_media_preview(job_id, item_id, part_id, motion):
         if platform == "douyin":
             urls = image.get("image_urls")
         elif platform in {"weibo", "x"}:
-            urls = [*(image.get("preview_urls") or []), *(image.get("image_urls") or []), *(image.get("urls") or [])]
+            urls = image.get("preview_urls") or image.get("image_urls") or image.get("urls")
         else:
-            urls = [*(image.get("urls") or []), *(image.get("original_urls") or [])]
+            urls = image.get("urls")
     if platform == "douyin":
         suffixes = mod.DOUYIN_MEDIA_HOST_SUFFIXES
         exact = mod.DOUYIN_PLAY_HOSTS
@@ -898,7 +914,7 @@ def work_media_preview(job_id, item_id, part_id, motion):
     else:
         suffixes = mod.XHS_MEDIA_HOST_SUFFIXES
         exact = mod.XHS_MEDIA_EXACT_HOSTS
-        referer = "https://www.rednote.com/" if mod._redbook_backend(source) == "rednote" else "https://www.xiaohongshu.com/"
+        referer = source
     for url in dict.fromkeys(urls or []):
         if not mod.host_allowed(urlsplit(url).hostname or "", exact, suffixes):
             continue
@@ -910,8 +926,9 @@ def work_media_preview(job_id, item_id, part_id, motion):
                 mod.require_clean_douyin_url(final)
             if motion and len(data) > 12 and data[4:8] == b"ftyp":
                 return data, "video/mp4"
-            if not motion:
-                return preview_jpeg(BytesIO(data), (950, 950))
+            if not motion and mod.media_extension_from_bytes(mime, final, data) != ".bin":
+                thumb_bytes = _get_media_ops().thumbnail_bytes(data, max_size=(950, 950), quality=84)
+                return thumb_bytes, "image/jpeg"
         except (mod.ArchiveError, ValueError, OSError):
             continue
     return None
@@ -1100,7 +1117,6 @@ def history_work(entry):
     card = next((item for item in rows if str(item.get("id")) == work_id), {})
     item = {"id": work_id, "title": entry["title"], "url": child.get("source") or "",
             "media_kind": child.get("content_type"), **card,
-            "_platform": entry["platform"],
             "guest_only": bool(card.get("guest_only") or child.get("guest_only")),
             "_author_folder": child.get("author_folder") or batch.get("author_folder"),
             "_direct_archive": child.get("direct_archive") or batch.get("direct_archive")}
@@ -1559,7 +1575,7 @@ def import_manual_cookies(platform: str, raw_text: str):
     return result
 
 
-def save_webview_cookies(platform: str, raw_cookies: list[dict], *, mobile_sync=False):
+def save_webview_cookies(platform: str, raw_cookies: list[dict], *, mobile_sync: bool = False):
     """保存应用内登录窗口读取的平台 Cookie。"""
     if platform not in COOKIE_PLATFORMS:
         raise EngineError("当前版本支持抖音、小红书、RedNote、微博、X 与 B站。")
@@ -1788,10 +1804,16 @@ def _pick_live_photo_image(item_dir: Path) -> Path | None:
 
 
 def _ensure_video_cover(video_path: Path, cover_path: Path, ffmpeg: str | None) -> bool:
-    """用 ffmpeg 从视频里抽第一帧作为 cover.jpg。如已存在则跳过。"""
+    """用原生媒体桥或 ffmpeg 从视频里抽第一帧作为 cover.jpg。如已存在则跳过。"""
     cover_path = cover_path.with_suffix(".jpg") if cover_path.suffix.lower() != ".jpg" else cover_path
     if cover_path.is_file():
         return True
+    try:
+        native_ok = _get_media_ops().extract_video_cover_native(video_path, cover_path, at_seconds=0.4)
+        if native_ok is not None:
+            return native_ok
+    except Exception:
+        return False
     if not ffmpeg or not Path(ffmpeg).is_file():
         return False
     try:
@@ -1807,11 +1829,23 @@ def _ensure_video_cover(video_path: Path, cover_path: Path, ffmpeg: str | None) 
 
 
 def _find_ffmpeg() -> str | None:
-    """查找 ffmpeg 可执行文件路径。"""
+    """查找 ffmpeg 可执行文件路径（或返回原生媒体桥标识）。"""
+    try:
+        media_ops = _get_media_ops()
+        if media_ops.is_native_media_active():
+            return media_ops.backend_label()
+    except Exception:
+        pass
     bundled_runtime.ensure("media")
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
         return ffmpeg
+    # 兜底：WinGet 安装位置
+    for c in [
+        Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
+    ]:
+        if c.is_file():
+            return str(c)
     return None
 
 
@@ -1869,12 +1903,12 @@ def _http_opener_with_douyin_cookie():
                 jar.set_cookie(c)
         except Exception:
             pass
-    elif os.environ.get("WORKS_ANDROID") != "1":
+    elif os.environ.get("WORKS_ANDROID") != "1" and os.environ.get("WORKS_IOS") != "1":
         # 2) 兜底：从浏览器实时提取（首次运行可能还没有 cookies/douyin.txt）
         try:
-            vendor_core = SKILL_SCRIPT.parents[2] / "vendor" / "transparent-core"
-            if vendor_core.is_dir() and str(vendor_core) not in sys.path:
-                sys.path.insert(0, str(vendor_core))
+            core_root = mod.transparent_core_root()
+            if str(core_root) not in sys.path:
+                sys.path.insert(0, str(core_root))
             from yt_dlp.cookies import extract_cookies_from_browser  # type: ignore
             for browser in ("firefox", "chrome", "edge"):
                 try:
@@ -2007,7 +2041,6 @@ def _http_opener_with_x_cookie():
 
 def fetch_remote_preview(item: dict) -> tuple[bytes, str] | None:
     """从主页/详情 API 取得一张预览图，供本地缓存或 HTTP 回退使用。"""
-    iid = str(item.get("id") or "").strip()
     platform = _platform_for_item(item)
     if not _preview_key(item):
         return None
@@ -2032,11 +2065,8 @@ def fetch_remote_preview(item: dict) -> tuple[bytes, str] | None:
     else:
         opener = _http_opener_with_douyin_cookie()
     candidates = list(item.get("preview_urls") or [])
-    if platform == "douyin":
-        media = item.get("douyin_media") or {}
-        if media.get("clean_source_revision") == mod.DOUYIN_CLEAN_REVISION:
-            for frame in (media.get("items") or [])[:3]:
-                candidates.extend(frame.get("image_urls") or [])
+    if platform == "douyin" and (item.get("douyin_media") or {}).get("clean_source_revision") != mod.DOUYIN_CLEAN_REVISION:
+        candidates = []
 
     def try_candidates(values):
         if platform == "xiaohongshu":
@@ -2069,9 +2099,31 @@ def fetch_remote_preview(item: dict) -> tuple[bytes, str] | None:
                     if platform == "douyin":
                         mod.require_clean_douyin_url(response.geturl())
                     body = response.read(8 * 1024 * 1024 + 1)
-                if len(body) > 8 * 1024 * 1024:
+                if len(body) > 8 * 1024 * 1024 or len(body) < 32:
                     continue
-                return preview_jpeg(BytesIO(body), (540, 720))
+                if os.environ.get("WORKS_ANDROID") == "1" or os.environ.get("WORKS_IOS") == "1":
+                    try:
+                        thumb = _get_media_ops().thumbnail_bytes(body, max_size=(540, 720), quality=85)
+                        if thumb:
+                            return thumb, "image/jpeg"
+                    except Exception:
+                        pass
+                # CDN responses occasionally omit Content-Type or return an
+                # image type for a challenge page. Validate the magic bytes so
+                # the cache never stores HTML as a preview image.
+                if body.startswith(b"\xff\xd8\xff"):
+                    content_type = "image/jpeg"
+                elif body.startswith(b"\x89PNG\r\n\x1a\n"):
+                    content_type = "image/png"
+                elif body.startswith((b"GIF87a", b"GIF89a")):
+                    content_type = "image/gif"
+                elif body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+                    content_type = "image/webp"
+                elif body[4:12] == b"ftypavif" or body[4:12] == b"ftypavis":
+                    content_type = "image/avif"
+                else:
+                    continue
+                return body, content_type
             except Exception:
                 continue
         return None
@@ -2308,17 +2360,20 @@ def cache_remote_preview(item: dict, fetched: tuple[bytes, str] | None = None, *
                 "attempts": attempts,
             }
         return None
-    key = _preview_key(item)
-    if not key:
-        return None
     body, content_type = result
     extension = {
         "image/jpeg": ".jpg",
         "image/png": ".png",
         "image/webp": ".webp",
+        # Keep AVIF bytes labelled as AVIF.  Saving them as .webp makes the
+        # HTTP layer advertise the wrong media type and causes browsers to
+        # reject an otherwise valid preview.
         "image/avif": ".avif",
         "image/gif": ".gif",
     }.get(content_type, ".jpg")
+    key = _preview_key(item)
+    if not key:
+        return None
     iid = str(item.get("id") or "").strip()
     cache_dir = _preview_directory(item, root)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -2611,3 +2666,283 @@ def worker_for_selection(job_id, ids):
                     _process_selected_child, path, root, job_id, app_runtime.current_budget())
                 processed = True
     return {"active": len(_BATCH_FUTURES)}, processed
+
+
+# ---------------------------------------------------------------------------
+# Settings: Preview Cache Management, Platform Account Profiles & Update Check
+# ---------------------------------------------------------------------------
+
+_PREVIEW_CACHE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".tmp"}
+_GITHUB_REPO = "imaikemen/worksDownloader"
+_GITHUB_RELEASES_HOME = f"https://github.com/{_GITHUB_REPO}/releases"
+
+
+def _format_bytes(size: int) -> str:
+    n = max(0, int(size or 0))
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.2f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _preview_cache_dirs() -> list[Path]:
+    """Collect every `.preview` cache folder across current and known archive roots."""
+    roots: list[Path] = [ARCHIVE_ROOT]
+    for platform in PLATFORMS:
+        try:
+            roots.append(get_archive_root(platform))
+        except Exception:
+            pass
+    try:
+        roots.extend(download_history.known_roots())
+    except Exception:
+        pass
+    seen: set[Path] = set()
+    dirs: list[Path] = []
+    for root in roots:
+        try:
+            candidate = (Path(root) / ".preview").resolve()
+        except OSError:
+            continue
+        if candidate.name != ".preview" or candidate in seen or not candidate.is_dir():
+            continue
+        seen.add(candidate)
+        dirs.append(candidate)
+    return dirs
+
+
+def preview_cache_stats() -> dict:
+    """Measure total bytes and file count of cataloged work preview thumbnails only."""
+    total_bytes = 0
+    total_files = 0
+    dirs = _preview_cache_dirs()
+    for base in dirs:
+        try:
+            for item in base.rglob("*"):
+                if not item.is_file() or item.suffix.lower() not in _PREVIEW_CACHE_EXTS:
+                    continue
+                try:
+                    total_bytes += item.stat().st_size
+                    total_files += 1
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return {
+        "ok": True,
+        "bytes": total_bytes,
+        "files": total_files,
+        "human_size": _format_bytes(total_bytes),
+        "dir_count": len(dirs),
+    }
+
+
+def clear_preview_cache() -> dict:
+    """Delete ONLY preview thumbnail images inside `.preview` dirs (never touches works/history/cookies)."""
+    removed_files = 0
+    freed_bytes = 0
+    for base in _preview_cache_dirs():
+        if base.name != ".preview":
+            continue
+        try:
+            for item in list(base.rglob("*")):
+                if not item.is_file() or item.suffix.lower() not in _PREVIEW_CACHE_EXTS:
+                    continue
+                try:
+                    resolved = item.resolve()
+                    if not resolved.is_relative_to(base):
+                        continue
+                    size = resolved.stat().st_size
+                    resolved.unlink()
+                    removed_files += 1
+                    freed_bytes += size
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    with _PREVIEW_STATE_LOCK:
+        _PREVIEW_STATE.clear()
+        _PREVIEW_ACTIVE.clear()
+    remaining = preview_cache_stats()
+    return {
+        "ok": True,
+        "removed_files": removed_files,
+        "freed_bytes": freed_bytes,
+        "human_freed": _format_bytes(freed_bytes),
+        "bytes": remaining["bytes"],
+        "files": remaining["files"],
+        "human_size": remaining["human_size"],
+    }
+
+
+def account_profiles(*, refresh: bool = False) -> dict:
+    """Return active account identities used for cataloging across all 6 platform slots."""
+    mod = get_mod()
+    accounts = mod.fetch_platform_account_profiles(refresh=bool(refresh))
+    return {"ok": True, "accounts": accounts}
+
+
+def _parse_semver(raw: str) -> tuple[int, ...]:
+    cleaned = str(raw or "").strip().lstrip("vV")
+    nums = re.findall(r"\d+", cleaned.split("-", 1)[0])
+    return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+
+def _check_update_github_api() -> dict | None:
+    import urllib.request
+
+    url = f"https://api.github.com/repos/{_GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"WorksDownloader/{app_runtime.VERSION}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    tag = str(payload.get("tag_name") or "").strip().lstrip("vV")
+    if not re.match(r"^\d+\.\d+", tag):
+        return None
+    html_url = str(payload.get("html_url") or "").strip()
+    if not html_url.startswith(f"https://github.com/{_GITHUB_REPO}/"):
+        html_url = f"{_GITHUB_RELEASES_HOME}/tag/v{tag}"
+    notes = str(payload.get("body") or "").strip()[:600]
+    return {
+        "latest_version": tag,
+        "release_url": html_url,
+        "published_at": str(payload.get("published_at") or "")[:10],
+        "notes": notes,
+        "source": "github_api",
+    }
+
+
+def _check_update_jsdelivr_tags() -> dict | None:
+    import urllib.request
+
+    url = f"https://data.jsdelivr.com/v1/packages/gh/{_GITHUB_REPO}"
+    req = urllib.request.Request(url, headers={"User-Agent": f"WorksDownloader/{app_runtime.VERSION}"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    versions = []
+    for entry in (payload.get("versions") or []):
+        ver = str((entry.get("version") if isinstance(entry, dict) else entry) or "").strip().lstrip("vV")
+        if re.match(r"^\d+\.\d+", ver) and "-" not in ver:
+            versions.append(ver)
+    if not versions:
+        return None
+    latest = max(versions, key=_parse_semver)
+    return {
+        "latest_version": latest,
+        "release_url": f"{_GITHUB_RELEASES_HOME}/tag/v{latest}",
+        "published_at": "",
+        "notes": "",
+        "source": "jsdelivr_cdn",
+    }
+
+
+def _check_update_github_redirect() -> dict | None:
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"{_GITHUB_RELEASES_HOME}/latest",
+        headers={"User-Agent": f"WorksDownloader/{app_runtime.VERSION}"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        final_url = str(resp.geturl() or "")
+    m = re.search(r"/releases/tag/v?(\d+\.\d+(?:\.\d+)*)", final_url)
+    if not m:
+        return None
+    latest = m.group(1)
+    return {
+        "latest_version": latest,
+        "release_url": f"{_GITHUB_RELEASES_HOME}/tag/v{latest}",
+        "published_at": "",
+        "notes": "",
+        "source": "github_web",
+    }
+
+
+def _check_update_jsdelivr_raw(host: str) -> dict | None:
+    import urllib.request
+
+    url = f"https://{host}/gh/{_GITHUB_REPO}@main/app_runtime.py"
+    req = urllib.request.Request(url, headers={"User-Agent": f"WorksDownloader/{app_runtime.VERSION}"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        text = resp.read(16 * 1024).decode("utf-8", errors="replace")
+    m = re.search(r"VERSION\s*=\s*['\"](\d+\.\d+(?:\.\d+)*)['\"]", text)
+    if not m:
+        return None
+    latest = m.group(1)
+    return {
+        "latest_version": latest,
+        "release_url": _GITHUB_RELEASES_HOME,
+        "published_at": "",
+        "notes": "",
+        "source": host,
+    }
+
+
+def check_github_update() -> dict:
+    """Check latest release on GitHub with multi-channel CDN fallback for reliable domestic access."""
+    current = str(app_runtime.VERSION or "0.0.0").strip().lstrip("vV")
+    found: dict | None = None
+
+    # Race GitHub API (richest metadata) + jsDelivr CDN tags (fast in mainland China)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="update-check") as pool:
+        f_gh = pool.submit(_check_update_github_api)
+        f_cdn = pool.submit(_check_update_jsdelivr_tags)
+        gh_res = None
+        cdn_res = None
+        try:
+            gh_res = f_gh.result(timeout=5.5)
+        except Exception:
+            gh_res = None
+        if gh_res:
+            found = gh_res
+        else:
+            try:
+                cdn_res = f_cdn.result(timeout=5.5)
+            except Exception:
+                cdn_res = None
+            if cdn_res:
+                found = cdn_res
+
+    if found is None:
+        for probe in (
+            _check_update_github_redirect,
+            lambda: _check_update_jsdelivr_raw("fastly.jsdelivr.net"),
+            lambda: _check_update_jsdelivr_raw("gcore.jsdelivr.net"),
+        ):
+            try:
+                res = probe()
+                if res:
+                    found = res
+                    break
+            except Exception:
+                continue
+
+    if found is None:
+        return {
+            "ok": False,
+            "current_version": current,
+            "releases_home": _GITHUB_RELEASES_HOME,
+            "error": "暂时无法连接到版本发布服务器，请检查网络连接后重试，或手动打开项目主页查看。",
+        }
+
+    latest = found["latest_version"]
+    has_update = _parse_semver(latest) > _parse_semver(current)
+    return {
+        "ok": True,
+        "current_version": current,
+        "latest_version": latest,
+        "has_update": has_update,
+        "release_url": found["release_url"],
+        "releases_home": _GITHUB_RELEASES_HOME,
+        "published_at": found.get("published_at") or "",
+        "notes": found.get("notes") or "",
+        "source": found.get("source") or "",
+    }

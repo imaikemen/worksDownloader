@@ -1906,6 +1906,9 @@ def _http_opener_with_douyin_cookie():
     elif os.environ.get("WORKS_ANDROID") != "1" and os.environ.get("WORKS_IOS") != "1":
         # 2) 兜底：从浏览器实时提取（首次运行可能还没有 cookies/douyin.txt）
         try:
+            core_root = mod.transparent_core_root()
+            if str(core_root) not in sys.path:
+                sys.path.insert(0, str(core_root))
             from yt_dlp.cookies import extract_cookies_from_browser  # type: ignore
             for browser in ("firefox", "chrome", "edge"):
                 try:
@@ -2095,10 +2098,16 @@ def fetch_remote_preview(item: dict) -> tuple[bytes, str] | None:
                 with opener.open(url, timeout=5) as response:
                     if platform == "douyin":
                         mod.require_clean_douyin_url(response.geturl())
-                    content_type = str(response.headers.get_content_type() or "").lower()
                     body = response.read(8 * 1024 * 1024 + 1)
-                if len(body) > 8 * 1024 * 1024 or len(body) < 100:
+                if len(body) > 8 * 1024 * 1024 or len(body) < 32:
                     continue
+                if os.environ.get("WORKS_ANDROID") == "1" or os.environ.get("WORKS_IOS") == "1":
+                    try:
+                        thumb = _get_media_ops().thumbnail_bytes(body, max_size=(540, 720), quality=85)
+                        if thumb:
+                            return thumb, "image/jpeg"
+                    except Exception:
+                        pass
                 # CDN responses occasionally omit Content-Type or return an
                 # image type for a challenge page. Validate the magic bytes so
                 # the cache never stores HTML as a preview image.
@@ -2326,7 +2335,7 @@ def preview_cache_path(item: dict, *, root=None) -> Path | None:
     for extension in _PREVIEW_EXTENSIONS:
         candidate = cache_dir / f"{key}{extension}"
         try:
-            if candidate.is_file() and candidate.stat().st_size > 100:
+            if candidate.is_file() and candidate.stat().st_size >= 32:
                 return candidate
         except OSError:
             continue
@@ -2378,7 +2387,7 @@ def cache_remote_preview(item: dict, fetched: tuple[bytes, str] | None = None, *
             handle.write(body)
             handle.flush()
         os.replace(temporary, target)
-        if target.is_file() and target.stat().st_size > 100:
+        if target.is_file() and target.stat().st_size >= 32:
             with _PREVIEW_STATE_LOCK:
                 _PREVIEW_STATE[(root or ARCHIVE_ROOT, iid)] = {"status": "ready", "attempts": 0}
             return target
@@ -2657,3 +2666,283 @@ def worker_for_selection(job_id, ids):
                     _process_selected_child, path, root, job_id, app_runtime.current_budget())
                 processed = True
     return {"active": len(_BATCH_FUTURES)}, processed
+
+
+# ---------------------------------------------------------------------------
+# Settings: Preview Cache Management, Platform Account Profiles & Update Check
+# ---------------------------------------------------------------------------
+
+_PREVIEW_CACHE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".tmp"}
+_GITHUB_REPO = "imaikemen/worksDownloader"
+_GITHUB_RELEASES_HOME = f"https://github.com/{_GITHUB_REPO}/releases"
+
+
+def _format_bytes(size: int) -> str:
+    n = max(0, int(size or 0))
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.2f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _preview_cache_dirs() -> list[Path]:
+    """Collect every `.preview` cache folder across current and known archive roots."""
+    roots: list[Path] = [ARCHIVE_ROOT]
+    for platform in PLATFORMS:
+        try:
+            roots.append(get_archive_root(platform))
+        except Exception:
+            pass
+    try:
+        roots.extend(download_history.known_roots())
+    except Exception:
+        pass
+    seen: set[Path] = set()
+    dirs: list[Path] = []
+    for root in roots:
+        try:
+            candidate = (Path(root) / ".preview").resolve()
+        except OSError:
+            continue
+        if candidate.name != ".preview" or candidate in seen or not candidate.is_dir():
+            continue
+        seen.add(candidate)
+        dirs.append(candidate)
+    return dirs
+
+
+def preview_cache_stats() -> dict:
+    """Measure total bytes and file count of cataloged work preview thumbnails only."""
+    total_bytes = 0
+    total_files = 0
+    dirs = _preview_cache_dirs()
+    for base in dirs:
+        try:
+            for item in base.rglob("*"):
+                if not item.is_file() or item.suffix.lower() not in _PREVIEW_CACHE_EXTS:
+                    continue
+                try:
+                    total_bytes += item.stat().st_size
+                    total_files += 1
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return {
+        "ok": True,
+        "bytes": total_bytes,
+        "files": total_files,
+        "human_size": _format_bytes(total_bytes),
+        "dir_count": len(dirs),
+    }
+
+
+def clear_preview_cache() -> dict:
+    """Delete ONLY preview thumbnail images inside `.preview` dirs (never touches works/history/cookies)."""
+    removed_files = 0
+    freed_bytes = 0
+    for base in _preview_cache_dirs():
+        if base.name != ".preview":
+            continue
+        try:
+            for item in list(base.rglob("*")):
+                if not item.is_file() or item.suffix.lower() not in _PREVIEW_CACHE_EXTS:
+                    continue
+                try:
+                    resolved = item.resolve()
+                    if not resolved.is_relative_to(base):
+                        continue
+                    size = resolved.stat().st_size
+                    resolved.unlink()
+                    removed_files += 1
+                    freed_bytes += size
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    with _PREVIEW_STATE_LOCK:
+        _PREVIEW_STATE.clear()
+        _PREVIEW_ACTIVE.clear()
+    remaining = preview_cache_stats()
+    return {
+        "ok": True,
+        "removed_files": removed_files,
+        "freed_bytes": freed_bytes,
+        "human_freed": _format_bytes(freed_bytes),
+        "bytes": remaining["bytes"],
+        "files": remaining["files"],
+        "human_size": remaining["human_size"],
+    }
+
+
+def account_profiles(*, refresh: bool = False) -> dict:
+    """Return active account identities used for cataloging across all 6 platform slots."""
+    mod = get_mod()
+    accounts = mod.fetch_platform_account_profiles(refresh=bool(refresh))
+    return {"ok": True, "accounts": accounts}
+
+
+def _parse_semver(raw: str) -> tuple[int, ...]:
+    cleaned = str(raw or "").strip().lstrip("vV")
+    nums = re.findall(r"\d+", cleaned.split("-", 1)[0])
+    return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+
+def _check_update_github_api() -> dict | None:
+    import urllib.request
+
+    url = f"https://api.github.com/repos/{_GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"WorksDownloader/{app_runtime.VERSION}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    tag = str(payload.get("tag_name") or "").strip().lstrip("vV")
+    if not re.match(r"^\d+\.\d+", tag):
+        return None
+    html_url = str(payload.get("html_url") or "").strip()
+    if not html_url.startswith(f"https://github.com/{_GITHUB_REPO}/"):
+        html_url = f"{_GITHUB_RELEASES_HOME}/tag/v{tag}"
+    notes = str(payload.get("body") or "").strip()[:600]
+    return {
+        "latest_version": tag,
+        "release_url": html_url,
+        "published_at": str(payload.get("published_at") or "")[:10],
+        "notes": notes,
+        "source": "github_api",
+    }
+
+
+def _check_update_jsdelivr_tags() -> dict | None:
+    import urllib.request
+
+    url = f"https://data.jsdelivr.com/v1/packages/gh/{_GITHUB_REPO}"
+    req = urllib.request.Request(url, headers={"User-Agent": f"WorksDownloader/{app_runtime.VERSION}"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        payload = json.loads(resp.read(256 * 1024).decode("utf-8", errors="replace"))
+    versions = []
+    for entry in (payload.get("versions") or []):
+        ver = str((entry.get("version") if isinstance(entry, dict) else entry) or "").strip().lstrip("vV")
+        if re.match(r"^\d+\.\d+", ver) and "-" not in ver:
+            versions.append(ver)
+    if not versions:
+        return None
+    latest = max(versions, key=_parse_semver)
+    return {
+        "latest_version": latest,
+        "release_url": f"{_GITHUB_RELEASES_HOME}/tag/v{latest}",
+        "published_at": "",
+        "notes": "",
+        "source": "jsdelivr_cdn",
+    }
+
+
+def _check_update_github_redirect() -> dict | None:
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"{_GITHUB_RELEASES_HOME}/latest",
+        headers={"User-Agent": f"WorksDownloader/{app_runtime.VERSION}"},
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        final_url = str(resp.geturl() or "")
+    m = re.search(r"/releases/tag/v?(\d+\.\d+(?:\.\d+)*)", final_url)
+    if not m:
+        return None
+    latest = m.group(1)
+    return {
+        "latest_version": latest,
+        "release_url": f"{_GITHUB_RELEASES_HOME}/tag/v{latest}",
+        "published_at": "",
+        "notes": "",
+        "source": "github_web",
+    }
+
+
+def _check_update_jsdelivr_raw(host: str) -> dict | None:
+    import urllib.request
+
+    url = f"https://{host}/gh/{_GITHUB_REPO}@main/app_runtime.py"
+    req = urllib.request.Request(url, headers={"User-Agent": f"WorksDownloader/{app_runtime.VERSION}"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        text = resp.read(16 * 1024).decode("utf-8", errors="replace")
+    m = re.search(r"VERSION\s*=\s*['\"](\d+\.\d+(?:\.\d+)*)['\"]", text)
+    if not m:
+        return None
+    latest = m.group(1)
+    return {
+        "latest_version": latest,
+        "release_url": _GITHUB_RELEASES_HOME,
+        "published_at": "",
+        "notes": "",
+        "source": host,
+    }
+
+
+def check_github_update() -> dict:
+    """Check latest release on GitHub with multi-channel CDN fallback for reliable domestic access."""
+    current = str(app_runtime.VERSION or "0.0.0").strip().lstrip("vV")
+    found: dict | None = None
+
+    # Race GitHub API (richest metadata) + jsDelivr CDN tags (fast in mainland China)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="update-check") as pool:
+        f_gh = pool.submit(_check_update_github_api)
+        f_cdn = pool.submit(_check_update_jsdelivr_tags)
+        gh_res = None
+        cdn_res = None
+        try:
+            gh_res = f_gh.result(timeout=5.5)
+        except Exception:
+            gh_res = None
+        if gh_res:
+            found = gh_res
+        else:
+            try:
+                cdn_res = f_cdn.result(timeout=5.5)
+            except Exception:
+                cdn_res = None
+            if cdn_res:
+                found = cdn_res
+
+    if found is None:
+        for probe in (
+            _check_update_github_redirect,
+            lambda: _check_update_jsdelivr_raw("fastly.jsdelivr.net"),
+            lambda: _check_update_jsdelivr_raw("gcore.jsdelivr.net"),
+        ):
+            try:
+                res = probe()
+                if res:
+                    found = res
+                    break
+            except Exception:
+                continue
+
+    if found is None:
+        return {
+            "ok": False,
+            "current_version": current,
+            "releases_home": _GITHUB_RELEASES_HOME,
+            "error": "暂时无法连接到版本发布服务器，请检查网络连接后重试，或手动打开项目主页查看。",
+        }
+
+    latest = found["latest_version"]
+    has_update = _parse_semver(latest) > _parse_semver(current)
+    return {
+        "ok": True,
+        "current_version": current,
+        "latest_version": latest,
+        "has_update": has_update,
+        "release_url": found["release_url"],
+        "releases_home": _GITHUB_RELEASES_HOME,
+        "published_at": found.get("published_at") or "",
+        "notes": found.get("notes") or "",
+        "source": found.get("source") or "",
+    }

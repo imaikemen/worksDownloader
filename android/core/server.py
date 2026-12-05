@@ -34,7 +34,6 @@ import engine
 import download_history
 import favorite_authors
 import app_runtime
-import works_mobile
 import time
 import uuid
 import hashlib
@@ -43,6 +42,15 @@ from logging.handlers import RotatingFileHandler
 MUTATION_LOCK = threading.RLock()
 INVENTORY_TIMEOUT = "盘点超时（60 秒）。请重新盘点或更换网络。"
 DOWNLOAD_TIMEOUT = "下载超时（60 秒无进展）。已保留任务，请更换网络或继续上次任务。"
+
+
+def _mobile_runtime():
+    """Return active mobile host module (works_ios or works_mobile) when running embedded."""
+    if os.environ.get("WORKS_IOS") == "1":
+        return sys.modules.get("works_ios")
+    if os.environ.get("WORKS_ANDROID") == "1":
+        return sys.modules.get("works_mobile")
+    return None
 
 HERE = Path(__file__).resolve().parent
 INDEX = HERE / "index.html"
@@ -397,15 +405,13 @@ class DownloadRunner:
                         download_history.save(unsaved, author=disk.get("author"), track_attempts=True,
                                               automatic_author=self.automatic_author)
                         saved_history.update(unsaved)
+                        mobile = _mobile_runtime()
+                        if mobile is not None and hasattr(mobile, "publish_history"):
+                            mobile.publish_history(unsaved)
                         if self.automatic_key:
                             favorite_authors.finish_automatic(self.automatic_key, {row[1] for row in unsaved if row[3] == "success"})
                     except (OSError, download_history.sqlite3.Error):
                         logging.exception("could not save download history")
-                    else:
-                        try:
-                            works_mobile.publish_history(unsaved)
-                        except Exception:
-                            logging.exception("could not publish Android archive")
                 counts = status.get("job", {}).get("counts", {})
                 ready, failed = int(disk.get("ready", 0)), int(disk.get("failed", 0))
                 pending = int(disk.get("pending", 0))
@@ -676,6 +682,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return self._send_json({"ok": False, "error": str(exc)}, 500)
 
+        if path == "/api/cache/info":
+            return self._send_json(engine.preview_cache_stats())
+
+        if path == "/api/account-profiles":
+            refresh = (qs.get("refresh") or ["0"])[0] in {"1", "true", "yes"}
+            try:
+                return self._send_json(engine.account_profiles(refresh=refresh))
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": app_runtime.redact(str(exc))}, 500)
+
+        if path == "/api/check-update":
+            try:
+                return self._send_json(engine.check_github_update())
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": app_runtime.redact(str(exc))}, 500)
+
         if path == "/api/favorite-authors":
             return self._send_json({"ok": True, **favorite_authors.view(), "automatic": RUNNER.automatic_view()})
 
@@ -746,7 +768,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     preview = engine.history_preview(entry)
                     if preview:
-                        return self._send_file_bytes(*engine.preview_jpeg(preview, (192, 192)), cache=True)
+                        thumb_bytes = engine._get_media_ops().thumbnail_bytes(preview, max_size=(192, 192), quality=84)
+                        return self._send_file_bytes(thumb_bytes, "image/jpeg", cache=True)
                 except (OSError, ValueError):
                     pass
             return self._send_file_bytes(_placeholder_svg("placeholder", "预览暂无"), "image/svg+xml")
@@ -844,19 +867,18 @@ class Handler(BaseHTTPRequestHandler):
                 svg = _placeholder_svg("placeholder", "")
                 return self._send_file_bytes(svg, "image/svg+xml", cache=False)
             root = engine.job_root(job_id)
-            item = dict(item, _platform=manifest.get("platform"), _author_folder=manifest.get("author_folder"),
-                        _direct_archive=manifest.get("direct_archive"))
             cached = engine.preview_cache_path(item, root=root)
             if cached is None:
-                _, cached = engine.resolve_item_cover(item, root=root)
+                _, cached = engine.resolve_item_cover(dict(item, _author_folder=manifest.get("author_folder"),
+                    _direct_archive=manifest.get("direct_archive")), root=root)
             if cached is not None:
                 try:
-                    if cached.suffix.lower() in {".jpg", ".jpeg"} and cached.stat().st_size < 500_000:
-                        data = cached.read_bytes()
-                        if data.startswith(b"\xff\xd8\xff"):
-                            return self._send_file_bytes(data, "image/jpeg", cache=True)
-                    return self._send_file_bytes(*engine.preview_jpeg(cached, (540, 720)), cache=True)
-                except (OSError, ValueError):
+                    ctype = {
+                        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                        ".webp": "image/webp", ".avif": "image/avif", ".gif": "image/gif",
+                    }.get(cached.suffix.lower(), "application/octet-stream")
+                    return self._send_file_bytes(cached.read_bytes(), ctype, cache=True)
+                except OSError:
                     pass
             mk = ((item.get("douyin_media") or {}).get("kind")) or item.get("media_kind") or "placeholder"
             svg = _placeholder_svg(mk, item.get("title") or "")
@@ -929,6 +951,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pause":
             result = RUNNER.pause()
             return self._send_json(result, 200 if result.get("ok") else 409)
+
+        if path == "/api/cache/clear":
+            try:
+                return self._send_json(engine.clear_preview_cache())
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": app_runtime.redact(str(exc))}, 500)
 
         if path == "/api/resume":
             if RUNNER.busy():
@@ -1015,7 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": "下载中请等待当前任务结束后再盘点。"}, 409)
             url = str(data.get("url") or "").strip()
             if not url:
-                return self._send_json({"ok": False, "error": "请粘贴作者主页或作品的分享内容。"}, 400)
+                return self._send_json({"ok": False, "error": "\u8bf7\u63d0\u4f9b\u4f5c\u8005\u4e3b\u9875\u94fe\u63a5"}, 400)
             if not INVENTORY_LOCK.acquire(blocking=False):
                 return self._send_json({"ok": False, "error": "正在盘点，请等待当前盘点完成。"}, 409)
             try:
@@ -1163,7 +1191,18 @@ class Handler(BaseHTTPRequestHandler):
             target = engine.history_local_path(entry, root, child)
             if not target:
                 return self._send_json({"ok": False, "error": "找不到这件作品的本地文件或目录。"}, 404)
-            works_mobile.bridge().openArchive(str(target))
+            mobile = _mobile_runtime()
+            if mobile is not None:
+                mobile.bridge().openArchive(str(target))
+            elif os.name == "nt" and target.is_file():
+                explorer = Path(os.environ.get("WINDIR", r"C:\Windows")) / "explorer.exe"
+                subprocess.Popen([str(explorer), "/select,", str(target)])
+            else:
+                folder = target if target.is_dir() else target.parent
+                if os.name == "nt":
+                    os.startfile(str(folder))  # type: ignore[attr-defined]
+                else:
+                    subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
             return self._send_json({"ok": True})
 
         if path == "/api/import_cookie":
@@ -1192,7 +1231,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "error": str(exc)}, 422)
             return self._send_json(result)
 
-        if path in {"/api/builtin-login/open", "/api/android/browser-login"}:
+        if path == "/api/builtin-login/open":
             if RUNNER.busy():
                 return self._send_json({"ok": False, "error": "请等待当前下载暂停或结束后再打开登录窗口。"}, 409)
             platform = str(data.get("platform") or "").strip().lower()
@@ -1200,8 +1239,16 @@ class Handler(BaseHTTPRequestHandler):
             if platform not in engine.COOKIE_PLATFORMS:
                 return self._send_json({"ok": False, "error": "当前版本支持抖音、小红书、RedNote、微博、X 与 B站。"}, 400)
             try:
-                info = works_mobile.open_login(platform, site, _BUILTIN_LOGIN_TARGETS,
-                                               browser=path == "/api/android/browser-login")
+                mobile = _mobile_runtime()
+                if mobile is not None:
+                    info = mobile.open_login(
+                        platform,
+                        site,
+                        _MOBILE_LOGIN_TARGETS,
+                        browser=data.get("browser") is True,
+                    )
+                else:
+                    info = open_builtin_login_window(platform, site=site)
             except Exception as exc:  # noqa: BLE001
                 return self._send_json({"ok": False, "error": str(exc)}, 422)
             return self._send_json({"ok": True, **info})
@@ -1299,13 +1346,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json({"ok": False, "error": "路径不在下载根目录下"}, 400)
                 if not p.is_dir():
                     return self._send_json({"ok": False, "error": "目录不存在"}, 404)
-                works_mobile.bridge().openArchive(str(p))
+                mobile = _mobile_runtime()
+                if mobile is not None:
+                    mobile.bridge().openArchive(str(p))
+                elif os.name == "nt":
+                    os.startfile(str(p))  # type: ignore[attr-defined]
+                elif sys.platform == "darwin":
+                    subprocess.run(["open", str(p)], check=False)
+                else:
+                    subprocess.run(["xdg-open", str(p)], check=False)
                 return self._send_json({"ok": True, "path": str(p)})
             except Exception as exc:  # noqa: BLE001
                 return self._send_json({"ok": False, "error": str(exc)}, 500)
 
         if path == "/api/exit":
-            works_mobile.bridge().finishScreen()
+            mobile = _mobile_runtime()
+            if mobile is not None:
+                mobile.bridge().finishScreen()
+            else:
+                request_app_exit()
             return self._send_json({"ok": True, "exiting": True})
 
         return self._send_json({"ok": False, "error": "not found"}, 404)
@@ -1319,8 +1378,18 @@ _FORCE_EXIT = False
 _LOGIN_LOCK = threading.Lock()
 _LOGIN_WINDOWS = {}
 _BUILTIN_LOGIN_TARGETS = {
+    ("douyin", ""): ("抖音登录 - 作品下载助手", "https://www.douyin.com/"),
+    ("xiaohongshu", ""): ("小红书登录 - 作品下载助手", "https://www.xiaohongshu.com/"),
+    ("xiaohongshu", "rednote"): ("RedNote 登录 - 作品下载助手", "https://www.rednote.com/"),
+    ("rednote", ""): ("RedNote 登录 - 作品下载助手", "https://www.rednote.com/"),
+    ("weibo", ""): ("微博登录 - 作品下载助手", "https://weibo.com/"),
+    ("x", ""): ("X 登录 - 作品下载助手", "https://x.com/"),
+    ("bilibili", ""): ("B站登录 - 作品下载助手", "https://www.bilibili.com/"),
+}
+_MOBILE_LOGIN_TARGETS = {
     ("douyin", ""): ("抖音网页版登录", "https://www.douyin.com/jingxuan"),
     ("xiaohongshu", ""): ("小红书网页登录", "https://www.xiaohongshu.com/login?redirectPath=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore"),
+    ("xiaohongshu", "rednote"): ("RedNote 网页登录", "https://www.rednote.com/login?redirectPath=https%3A%2F%2Fwww.rednote.com%2Fexplore"),
     ("rednote", ""): ("RedNote 网页登录", "https://www.rednote.com/login?redirectPath=https%3A%2F%2Fwww.rednote.com%2Fexplore"),
     ("weibo", ""): ("微博电脑版登录", "https://passport.weibo.com/sso/signin?entry=miniblog&r=https%3A%2F%2Fweibo.com%2F"),
     ("x", ""): ("X 网页登录", "https://x.com/i/flow/login"),
@@ -1466,7 +1535,7 @@ def desktop_lock():
     user.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     user.SetForegroundWindow.argtypes = [wintypes.HWND]
     ctypes.set_last_error(0)
-    handle = kernel.CreateMutexW(None, False, f"Local\\WorksDownloaderDesktop-{app_runtime.VERSION}")
+    handle = kernel.CreateMutexW(None, False, f"Local\\WorksAppreciationDownloaderDesktop-{app_runtime.VERSION}")
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     if ctypes.get_last_error() == 183:

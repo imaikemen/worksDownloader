@@ -135,7 +135,7 @@ async function discoverApp(extraPort = null) {
     if (found) {
       activePort = found.port;
       document.getElementById("custom-port").value = String(found.port);
-      setConnBadge(`已连接 v${found.version || "2.1.1"}`, "ok");
+      setConnBadge(`已连接 v${found.version || "2.1.2"}`, "ok");
       return true;
     }
   }

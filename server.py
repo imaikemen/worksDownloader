@@ -682,6 +682,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 return self._send_json({"ok": False, "error": str(exc)}, 500)
 
+        if path == "/api/cache/info":
+            return self._send_json(engine.preview_cache_stats())
+
+        if path == "/api/account-profiles":
+            refresh = (qs.get("refresh") or ["0"])[0] in {"1", "true", "yes"}
+            try:
+                return self._send_json(engine.account_profiles(refresh=refresh))
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": app_runtime.redact(str(exc))}, 500)
+
+        if path == "/api/check-update":
+            try:
+                return self._send_json(engine.check_github_update())
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": app_runtime.redact(str(exc))}, 500)
+
         if path == "/api/favorite-authors":
             return self._send_json({"ok": True, **favorite_authors.view(), "automatic": RUNNER.automatic_view()})
 
@@ -935,6 +951,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pause":
             result = RUNNER.pause()
             return self._send_json(result, 200 if result.get("ok") else 409)
+
+        if path == "/api/cache/clear":
+            try:
+                return self._send_json(engine.clear_preview_cache())
+            except Exception as exc:  # noqa: BLE001
+                return self._send_json({"ok": False, "error": app_runtime.redact(str(exc))}, 500)
 
         if path == "/api/resume":
             if RUNNER.busy():

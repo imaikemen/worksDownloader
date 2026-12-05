@@ -149,7 +149,8 @@ class V200Tests(unittest.TestCase):
             "scanned": 32,
             "complete": False,
         }
-        with patch.object(CORE, "_load_xhs_domain_cookies", return_value={"a1": "a1val", "web_session": "wsval"}), \
+        with patch.dict(os.environ, {"WECHAT_REDBOOK_NATIVE": "0"}, clear=False), \
+                patch.object(CORE, "_load_xhs_domain_cookies", return_value={"a1": "a1val", "web_session": "wsval"}), \
                 patch.object(CORE, "fetch_limited", return_value=(full_html, "text/html", url)), \
                 patch.object(CORE, "_resolve_xhs_cookie_file", return_value=None), \
                 patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
@@ -165,7 +166,8 @@ class V200Tests(unittest.TestCase):
         html_bytes = _sample_profile_html(note_count=4, nickname="兜底博主")
 
         # 1. Non-auth CLI failure falls back to HTML (require_overlap=False)
-        with patch.object(CORE, "_load_xhs_domain_cookies", return_value={"a1": "a1val", "web_session": "wsval"}), \
+        with patch.dict(os.environ, {"WECHAT_REDBOOK_NATIVE": "0"}, clear=False), \
+                patch.object(CORE, "_load_xhs_domain_cookies", return_value={"a1": "a1val", "web_session": "wsval"}), \
                 patch.object(CORE, "fetch_limited", side_effect=[CORE.ArchiveError("tmp", "blip", 1), (html_bytes, "text/html", url)]), \
                 patch.object(CORE, "_resolve_xhs_cookie_file", return_value=None), \
                 patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
@@ -176,7 +178,8 @@ class V200Tests(unittest.TestCase):
         self.assertEqual(len(items), 4)
 
         # 2. Auth failure must still raise reauthentication_required
-        with patch.object(CORE, "_load_xhs_domain_cookies", return_value={"a1": "a1val", "web_session": "wsval"}), \
+        with patch.dict(os.environ, {"WECHAT_REDBOOK_NATIVE": "0"}, clear=False), \
+                patch.object(CORE, "_load_xhs_domain_cookies", return_value={"a1": "a1val", "web_session": "wsval"}), \
                 patch.object(CORE, "fetch_limited", side_effect=CORE.ArchiveError("tmp", "blip", 1)), \
                 patch.object(CORE, "_resolve_xhs_cookie_file", return_value=None), \
                 patch.object(CORE, "_redbook_command", return_value=["redbook"]), \

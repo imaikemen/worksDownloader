@@ -141,6 +141,14 @@ class IOSBridge:
     def keepWorking(self) -> None:
         self._invoke("keep_working")
 
+    def setKeepAliveMode(self, mode: str) -> dict[str, Any]:
+        return self._invoke("set_keep_alive_mode", {"mode": str(mode or "smart")})
+
+    def getKeepAliveMode(self) -> str:
+        res = self._invoke("get_keep_alive_mode")
+        mode = str(res.get("mode") or "smart").strip().lower()
+        return mode if mode in {"smart", "always", "off"} else "smart"
+
     def chooseFolder(self) -> None:
         self._invoke("choose_folder")
 
@@ -486,6 +494,15 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
                     return self._send_json({"ok": False, "reason": reason}, 403)
                 if path in {"/api/ios/storage", "/api/android/storage"}:
                     return self._send_json({"ok": True, **json.loads(str(bridge().storageStatus()))})
+                if path == "/api/ios/settings":
+                    settings = server.app_runtime.read_settings()
+                    mode = str(settings.get("ios_keep_alive_mode") or "").strip().lower()
+                    if mode not in {"smart", "always", "off"}:
+                        try:
+                            mode = bridge().getKeepAliveMode()
+                        except Exception:
+                            mode = "smart"
+                    return self._send_json({"ok": True, "keep_alive_mode": mode})
                 if path == "/api/selfcheck" and _COMPONENT_ERROR:
                     return self._send_json({"ok": False, "error": _COMPONENT_ERROR}, 503)
                 if path in {"/api/browse_folder", "/api/extension/open-folder"}:
@@ -543,6 +560,22 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
                     except (ValueError, OSError) as error:
                         return self._send_json({"ok": False, "error": str(error)}, 400)
                     return self._send_json(bridge().exportToPhotos(items))
+                if path == "/api/ios/settings":
+                    try:
+                        data = self._read_body()
+                    except (ValueError, OSError):
+                        return self._send_json({"ok": False, "error": "请求格式无效。"}, 400)
+                    mode = str(data.get("keep_alive_mode") or "smart").strip().lower()
+                    if mode not in {"smart", "always", "off"}:
+                        return self._send_json({"ok": False, "error": "不支持的后台保活模式。"}, 400)
+                    settings = server.app_runtime.read_settings()
+                    settings["ios_keep_alive_mode"] = mode
+                    server.app_runtime.atomic_json(server.app_runtime.CONFIG_PATH, settings)
+                    try:
+                        bridge().setKeepAliveMode(mode)
+                    except Exception:
+                        pass
+                    return self._send_json({"ok": True, "keep_alive_mode": mode})
                 if path in {
                     "/api/archive_root",
                     "/api/create_folder",
@@ -572,6 +605,12 @@ def start(bundle: str | Path, state_path: str | Path, archive_path: str | Path) 
             {"url": f"http://127.0.0.1:{service.server_port}/", "token": token, "cookieName": "works_ios"}
         )
         threading.Thread(target=server.restore_download_history, daemon=True, name="ios-history-import").start()
+        try:
+            saved_mode = str(server.app_runtime.read_settings().get("ios_keep_alive_mode") or "").strip().lower()
+            if saved_mode in {"smart", "always", "off"}:
+                bridge().setKeepAliveMode(saved_mode)
+        except Exception:
+            pass
         _SERVER_THREAD = threading.Thread(target=_serve_resilient, args=(service,), daemon=True, name="ios-interface")
         _SERVER_THREAD.start()
         return _CONNECTION

@@ -18,7 +18,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 class V200PublicReleaseTests(unittest.TestCase):
     def test_app_branding_isolation_and_version(self):
         self.assertEqual(app_runtime.APP_NAME, "作品鉴赏downloader")
-        self.assertEqual(app_runtime.VERSION, "2.1.1")
+        self.assertEqual(app_runtime.VERSION, "2.1.2")
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORKS_ASSISTANT_DATA", None)
             default_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "WorksAppreciationDownloader"
@@ -28,8 +28,8 @@ class V200PublicReleaseTests(unittest.TestCase):
             with patch.dict(os.environ, {"WORKS_ASSISTANT_DATA": td}, clear=False):
                 self.assertEqual(CORE.local_data_root(), Path(td))
         html = (PROJECT / "index.html").read_text("utf-8")
-        self.assertIn("<title>作品下载助手 v2.1.1</title>", html)
-        self.assertIn("<h1>作品下载助手 v2.1.1</h1>", html)
+        self.assertIn("<title>作品下载助手 v2.1.2</title>", html)
+        self.assertIn("<h1>作品下载助手 v2.1.2</h1>", html)
         self.assertIn('href="https://github.com/imaikemen/worksdownloader" target="_blank"', html)
         self.assertIn('id="archive-root"', html)
         self.assertIn('id="ext-sync-dialog"', html)

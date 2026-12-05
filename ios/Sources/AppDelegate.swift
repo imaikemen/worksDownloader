@@ -29,8 +29,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        URLCache.shared.removeAllCachedResponses()
         DispatchQueue.global(qos: .utility).async {
             PythonRunner.shared().onEnterBackground()
         }
+    }
+
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        BackgroundTransfer.shared.registerBackgroundSessionCompletion(completionHandler)
     }
 }

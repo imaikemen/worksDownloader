@@ -96,6 +96,7 @@ public final class WorksApp extends Application {
 
     public static String storageStatus() { return get().archives.status().toString(); }
     public static void enqueueExport(String files) { get().archives.enqueue(files); }
+    public static String mediaCall(String op, String payloadJson) { return MediaBridge.handle(op, payloadJson); }
 
     public static void keepWorking() {
         WorksApp app = get();

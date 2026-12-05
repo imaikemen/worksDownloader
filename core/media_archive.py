@@ -2785,9 +2785,11 @@ def transparent_core_sha256(root: Path) -> str:
 def transparent_core_root() -> Path:
     here = Path(__file__).resolve().parent
     bundled = here / "vendor" / "transparent-core"
+    android_layout = here.parent / "wechat-archive" / "vendor" / "transparent-core"
+    sibling_vendor = here.parent / "vendor" / "transparent-core"
     source = here.parent / "android" / "core" / "wechat-archive" / "vendor" / "transparent-core"
     installed = local_data_root() / "transparent-core" / TRANSPARENT_CORE_REVISION
-    for core in (bundled, source, installed):
+    for core in (bundled, android_layout, sibling_vendor, source, installed):
         if not core.exists():
             continue
         if transparent_core_sha256(core) != TRANSPARENT_CORE_SHA256:
@@ -3075,6 +3077,315 @@ def cookie_status_summary() -> dict:
             if platform == "weibo" and not problem:
                 result[platform]["unverified"] = not bool(info.get("verified"))
     return result
+
+
+_ACCOUNT_PROFILE_CACHE_LOCK = threading.Lock()
+_ACCOUNT_SOURCE_LABELS = {
+    "builtin": "应用内登录",
+    "manual": "手动导入",
+    "firefox": "Firefox",
+    "edge": "Edge 插件",
+    "chrome": "Chrome 插件",
+    "extension": "浏览器插件",
+    "safari": "Safari",
+    "saved": "已保存登录态",
+}
+
+
+def _cookie_file_fingerprint(path: Path) -> str:
+    try:
+        st = path.stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return ""
+
+
+def _probe_single_platform_account(slot: str, label: str, jar_path: Path, meta_info: dict) -> dict:
+    source_raw = str(meta_info.get("source") or ("saved" if jar_path.is_file() else "")).strip().lower()
+    source_label = _ACCOUNT_SOURCE_LABELS.get(source_raw, source_raw or "已导入")
+    base = {
+        "platform": slot,
+        "label": label,
+        "logged_in": False,
+        "account_name": "",
+        "account_id": "",
+        "detail": "",
+        "source": source_raw,
+        "source_label": source_label,
+        "status_text": "未登录",
+        "checked_at": utc_now(),
+    }
+    jar = _load_mozilla_jar_safe(jar_path)
+    if jar is None or not len(jar):
+        return base
+
+    if slot == "douyin":
+        values = _request_cookie_values(jar, _DOUYIN_INVENTORY_URL)
+        has_sess = any(values.get(k) for k in ("sessionid", "sessionid_ss", "sid_tt"))
+        if not has_sess:
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        try:
+            opener = build_opener(HTTPCookieProcessor(jar))
+            req = douyin_api_request(
+                "https://www.douyin.com/aweme/v1/web/user/profile/self/",
+                {
+                    "device_platform": "webapp",
+                    "aid": "6383",
+                    "channel": "channel_pc_web",
+                    "pc_client_type": 1,
+                    "version_code": "170400",
+                    "version_name": "17.4.0",
+                },
+                jar,
+                "https://www.douyin.com/",
+            )
+            with opener.open(req, timeout=5) as resp:
+                data = json.loads(read_limited_response(resp, 512 * 1024))
+            user = data.get("user") if isinstance(data, dict) else None
+            if isinstance(user, dict) and (user.get("nickname") or user.get("uid")):
+                nick = str(user.get("nickname") or "").strip()
+                uid = str(user.get("unique_id") or user.get("short_id") or user.get("uid") or "").strip()
+                base["account_name"] = nick or (f"抖音用户 {uid}" if uid else "已登录账号")
+                base["account_id"] = uid
+                base["detail"] = f"抖音号：{uid}" if uid else ""
+        except Exception:
+            if not (values.get("UIFID") or values.get("UIFID_TEMP")):
+                base["status_text"] = "待重新同步"
+                base["detail"] = "缺少会话标识（UIFID）"
+            else:
+                base["account_name"] = "已登录抖音账号"
+        return base
+
+    if slot in {"xiaohongshu", "rednote"}:
+        backend = "rednote" if slot == "rednote" else "xhs"
+        domains = PLATFORM_COOKIE_DOMAINS[slot]
+        matched = [c for c in jar if _cookie_matches_platform(c.domain, domains)]
+        cmap = _xhs_domain_cookie_dict_from_jar(matched, backend)
+        if not (cmap.get("a1") and cmap.get("web_session")):
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        try:
+            rb = _get_native_redbook()
+            client = rb.XhsClient(cmap, platform_id=backend, request_timeout=5.0)
+            try:
+                me = client.get_self_info()
+            finally:
+                client.close()
+            if isinstance(me, dict):
+                if me.get("guest") is True:
+                    base["logged_in"] = False
+                    base["status_text"] = "登录态已失效"
+                    return base
+                nick = str(me.get("nickname") or me.get("nick_name") or "").strip()
+                red_id = str(me.get("red_id") or me.get("redId") or me.get("user_id") or "").strip()
+                base["account_name"] = nick or (f"账号 {red_id}" if red_id else "已登录账号")
+                base["account_id"] = red_id
+                base["detail"] = f"小红书号：{red_id}" if red_id else ""
+        except Exception:
+            base["account_name"] = "已登录账号"
+        return base
+
+    if slot == "weibo":
+        vals = _request_cookie_values(jar, _WEIBO_SESSION_URL)
+        if not vals.get("SUB"):
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        try:
+            headers = {
+                "Accept": "application/json",
+                "User-Agent": DOUYIN_USER_AGENT,
+                "Referer": "https://weibo.com/",
+                "X-Requested-With": "XMLHttpRequest",
+            }
+            if vals.get("XSRF-TOKEN"):
+                headers["X-XSRF-TOKEN"] = vals["XSRF-TOKEN"]
+            opener = build_opener(HTTPCookieProcessor(jar), SafeRedirectHandler({"weibo.com", "www.weibo.com"}, ()))
+            with opener.open(Request(_WEIBO_SESSION_URL, headers=headers), timeout=5) as resp:
+                payload = json.loads(read_limited_response(resp, 256 * 1024))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, dict):
+                if data.get("login") is False:
+                    base["logged_in"] = False
+                    base["status_text"] = "登录态已失效"
+                    return base
+                user = data.get("user") if isinstance(data.get("user"), dict) else {}
+                nick = str(user.get("screen_name") or "").strip()
+                uid = str(data.get("uid") or user.get("idstr") or user.get("id") or "").strip()
+                base["account_name"] = nick or (f"微博用户 {uid}" if uid else "已登录账号")
+                base["account_id"] = uid
+                base["detail"] = f"UID：{uid}" if uid else ""
+        except Exception:
+            base["account_name"] = "已登录微博账号"
+        return base
+
+    if slot == "x":
+        auth_token, ct0 = _x_extract_tokens(jar)
+        if not auth_token:
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        twid_uid = ""
+        for c in jar:
+            if c.name == "twid" and c.value:
+                m = re.search(r"(\d{4,})", unquote(str(c.value)))
+                if m:
+                    twid_uid = m.group(1)
+                    break
+        if twid_uid:
+            base["account_id"] = twid_uid
+            base["detail"] = f"ID：{twid_uid}"
+        try:
+            if ct0:
+                headers = {
+                    "Authorization": _X_PUBLIC_BEARER,
+                    "x-csrf-token": ct0,
+                    "x-twitter-auth-type": "OAuth2Session",
+                    "x-twitter-active-user": "yes",
+                    "User-Agent": DOUYIN_USER_AGENT,
+                    "Referer": "https://x.com/",
+                }
+                opener = build_opener(HTTPCookieProcessor(jar), SafeRedirectHandler({"api.x.com", "x.com"}, (".x.com",)))
+                with opener.open(Request("https://api.x.com/1.1/account/settings.json", headers=headers), timeout=5) as resp:
+                    payload = json.loads(read_limited_response(resp, 256 * 1024))
+                screen_name = str((payload or {}).get("screen_name") or "").strip() if isinstance(payload, dict) else ""
+                if screen_name:
+                    base["account_name"] = f"@{screen_name}"
+                    base["account_id"] = screen_name
+                    base["detail"] = f"@{screen_name}" + (f" · ID：{twid_uid}" if twid_uid else "")
+        except Exception:
+            pass
+        if not base["account_name"]:
+            base["account_name"] = f"X 账号 ({twid_uid})" if twid_uid else "已登录 X 账号"
+        return base
+
+    if slot == "bilibili":
+        if not _bili_has_login_cookie(jar):
+            base["status_text"] = "未完成登录"
+            return base
+        base["logged_in"] = True
+        base["status_text"] = "已登录"
+        dede_uid = next((str(c.value) for c in jar if c.name == "DedeUserID" and c.value), "")
+        if dede_uid:
+            base["account_id"] = dede_uid
+            base["detail"] = f"UID：{dede_uid}"
+        try:
+            opener = build_opener(HTTPCookieProcessor(jar))
+            req = Request(
+                "https://api.bilibili.com/x/web-interface/nav",
+                headers={"User-Agent": DOUYIN_USER_AGENT, "Referer": "https://www.bilibili.com/"},
+            )
+            with opener.open(req, timeout=5) as resp:
+                payload = json.loads(read_limited_response(resp, 256 * 1024))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, dict):
+                if data.get("isLogin") is False:
+                    base["logged_in"] = False
+                    base["status_text"] = "登录态已失效"
+                    return base
+                uname = str(data.get("uname") or "").strip()
+                mid = str(data.get("mid") or dede_uid).strip()
+                vip = str(((data.get("vipLabel") or {}).get("text")) or "").strip()
+                base["account_name"] = uname or (f"B站用户 {mid}" if mid else "已登录账号")
+                base["account_id"] = mid
+                base["detail"] = " · ".join(p for p in (f"UID：{mid}" if mid else "", vip) if p)
+        except Exception:
+            if not base["account_name"]:
+                base["account_name"] = f"B站账号 ({dede_uid})" if dede_uid else "已登录 B站账号"
+        return base
+
+    return base
+
+
+def fetch_platform_account_profiles(*, refresh: bool = False) -> list[dict]:
+    """Return active logged-in account identity for all 6 platform slots."""
+    slots = (
+        ("douyin", "抖音"),
+        ("xiaohongshu", "小红书（国内）"),
+        ("rednote", "RedNote（海外）"),
+        ("weibo", "微博"),
+        ("x", "X"),
+        ("bilibili", "B站"),
+    )
+    meta = _read_cookie_meta()
+    results_by_slot: dict[str, dict] = {}
+    to_probe: list[tuple[str, str, Path, dict, str]] = []
+
+    for slot, label in slots:
+        jar_path = platform_cookie_jar(slot)
+        if slot == "rednote" and not jar_path.is_file():
+            legacy = platform_cookie_jar("xiaohongshu")
+            if legacy.is_file():
+                jar_path = legacy
+        info = meta.get(slot) if isinstance(meta.get(slot), dict) else {}
+        fp = _cookie_file_fingerprint(jar_path) if jar_path.is_file() else ""
+        if not fp:
+            results_by_slot[slot] = {
+                "platform": slot,
+                "label": label,
+                "logged_in": False,
+                "account_name": "",
+                "account_id": "",
+                "detail": "",
+                "source": "",
+                "source_label": "",
+                "status_text": "未登录",
+                "checked_at": "",
+            }
+            continue
+        cached = info.get("account_profile") if isinstance(info.get("account_profile"), dict) else None
+        if not refresh and cached and cached.get("_fp") == fp:
+            entry = {k: v for k, v in cached.items() if k != "_fp"}
+            entry["platform"] = slot
+            entry["label"] = label
+            results_by_slot[slot] = entry
+            continue
+        to_probe.append((slot, label, jar_path, info, fp))
+
+    if to_probe:
+        with ThreadPoolExecutor(max_workers=min(6, len(to_probe)), thread_name_prefix="acct-probe") as pool:
+            futs = {
+                pool.submit(_probe_single_platform_account, slot, label, jar_path, info): (slot, fp)
+                for slot, label, jar_path, info, fp in to_probe
+            }
+            updated_meta = False
+            with _ACCOUNT_PROFILE_CACHE_LOCK:
+                fresh_meta = _read_cookie_meta()
+                for fut, (slot, fp) in futs.items():
+                    try:
+                        prof = fut.result(timeout=7)
+                    except Exception:
+                        prof = {
+                            "platform": slot,
+                            "label": dict(slots)[slot],
+                            "logged_in": True,
+                            "account_name": "已登录账号",
+                            "account_id": "",
+                            "detail": "",
+                            "source": "",
+                            "source_label": "已保存登录态",
+                            "status_text": "已登录",
+                            "checked_at": utc_now(),
+                        }
+                    results_by_slot[slot] = prof
+                    slot_meta = fresh_meta.get(slot) if isinstance(fresh_meta.get(slot), dict) else {}
+                    slot_meta["account_profile"] = {**prof, "_fp": fp}
+                    fresh_meta[slot] = slot_meta
+                    updated_meta = True
+                if updated_meta:
+                    try:
+                        write_json(cookie_meta_path(), fresh_meta)
+                    except OSError:
+                        pass
+
+    return [results_by_slot[slot] for slot, _ in slots]
 
 
 def load_saved_platform_cookies(platform: str):
@@ -5754,11 +6065,13 @@ def _get_media_ops():
 
 def _use_native_redbook() -> bool:
     flag = os.environ.get("WECHAT_REDBOOK_NATIVE", "").strip().lower()
-    if flag in {"1", "true", "yes"}:
-        return True
     if flag in {"0", "false", "no"}:
         return False
-    return os.environ.get("WORKS_IOS", "").strip().lower() in {"1", "true", "yes"}
+    if flag in {"1", "true", "yes"}:
+        return True
+    # Pure-Python redbook_native is now the default across iOS, Android, and Windows
+    # (eliminating Node.js + node_modules while maintaining 100% protocol parity).
+    return True
 
 
 def _get_native_redbook():

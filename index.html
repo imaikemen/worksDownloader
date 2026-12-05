@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>作品下载助手 v2.1.1</title>
+<title>作品下载助手 v2.1.2</title>
 <link rel="icon" href="/favicon.ico">
 <style>
   :root{
@@ -481,6 +481,25 @@
     border:1px solid var(--line);padding:2px 8px;border-radius:4px;cursor:pointer}
   .folder-list .item:hover .pick{color:var(--accent);border-color:var(--accent)}
 
+  .settings-section{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px}
+  .settings-section:last-child{margin-bottom:0}
+  .settings-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+  .settings-section-title{font-size:13.5px;font-weight:600;color:var(--ink)}
+  .settings-hint{font-size:12px;color:var(--muted);line-height:1.55;margin-top:6px}
+  .settings-acct-list{display:flex;flex-direction:column;gap:6px}
+  .settings-acct-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12.5px}
+  .settings-acct-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+  .settings-acct-plat{font-weight:600;color:var(--ink)}
+  .settings-acct-name{color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .settings-acct-sub{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .settings-pill{font-size:11.5px;padding:2px 8px;border-radius:999px;font-weight:600;white-space:nowrap;flex-shrink:0}
+  .settings-pill.ok{background:#dcfce7;color:#15803d}
+  .settings-pill.warn{background:#fef3c7;color:#b45309}
+  .settings-pill.off{background:#f1f5f9;color:#64748b}
+  .settings-update-box{background:#fff;border:1px solid var(--line);border-radius:8px;padding:9px 11px;font-size:12.5px;line-height:1.6;margin-top:8px}
+  .settings-update-box a{color:var(--accent);font-weight:600;text-decoration:none}
+  .settings-update-box a:hover{text-decoration:underline}
+
   @media (max-width:640px){
     .grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}
     .card .title{min-height:32px;font-size:12px}
@@ -495,10 +514,11 @@
 
 <header class="app">
   <img src="/app-icon.png" alt="" width="28" height="28" style="border-radius:7px;object-fit:cover;box-shadow:0 2px 6px rgba(0,0,0,.18)" onerror="this.hidden=true">
-  <h1>作品下载助手 v2.1.1</h1>
+  <h1>作品下载助手 v2.1.2</h1>
   <a class="project-link" href="https://github.com/imaikemen/worksdownloader" target="_blank" rel="noopener noreferrer">GitHub 项目主页</a>
   <div class="header-right">
     <button type="button" class="help-btn" id="btn-help" data-tip="帮助" aria-label="帮助">?</button>
+    <button type="button" class="help-btn" id="btn-settings" data-tip="设置" aria-label="设置" title="设置"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"></path></svg></button>
     <span class="badge" id="status-badge">检测中…</span>
   </div>
 </header>
@@ -869,6 +889,41 @@
   </div>
   <div class="first-path-actions">
     <button type="button" class="primary" id="btn-help-close">我知道了</button>
+  </div>
+</dialog>
+<dialog class="media-dialog disclaimer-dialog" id="settings-dialog" aria-labelledby="settings-dialog-title" style="max-width:640px">
+  <div class="disclaimer-head">
+    <h2 id="settings-dialog-title">设置</h2>
+  </div>
+  <div class="first-path-box" style="margin-bottom:12px;max-height:70vh;overflow:auto">
+    <section class="settings-section">
+      <div class="settings-section-head">
+        <span class="settings-section-title">预览图缓存管理</span>
+        <button type="button" class="ghost" id="btn-settings-clear-cache" style="padding:5px 12px;font-size:12px">清理预览缓存</button>
+      </div>
+      <div style="font-size:13px;color:#334155">当前缓存占用：<b id="settings-cache-size">读取中…</b></div>
+      <div class="settings-hint">仅清理盘点作品产生的预览缩略图缓存（.preview），不影响已下载作品、常看作者、历史记录与登录状态。</div>
+    </section>
+    <section class="settings-section">
+      <div class="settings-section-head">
+        <span class="settings-section-title">各平台当前登录账号（盘点使用）</span>
+        <button type="button" class="ghost" id="btn-settings-refresh-accounts" style="padding:5px 12px;font-size:12px">刷新账号</button>
+      </div>
+      <div id="settings-account-list" class="settings-acct-list">
+        <div class="settings-hint">正在读取登录账号信息…</div>
+      </div>
+    </section>
+    <section class="settings-section">
+      <div class="settings-section-head">
+        <span class="settings-section-title">版本与检查更新（当前 v2.1.2）</span>
+        <button type="button" class="primary" id="btn-settings-check-update" style="padding:5px 14px;font-size:12px">检查更新</button>
+      </div>
+      <div id="settings-update-result" class="settings-update-box" hidden></div>
+      <div class="settings-hint">自动尝试 GitHub 发布接口与全球 CDN 加速通道，国内网络可直接检查版本。</div>
+    </section>
+  </div>
+  <div class="first-path-actions">
+    <button type="button" class="primary" id="btn-settings-close">关闭</button>
   </div>
 </dialog>
 <dialog class="media-dialog disclaimer-dialog" id="author-history-dialog" aria-labelledby="author-history-title" style="max-width:640px">
@@ -2882,6 +2937,175 @@ $('#btn-help-close')?.addEventListener('click', () => {
   const dialog = $('#help-dialog');
   if (dialog?.open) dialog.close();
 });
+
+async function loadSettingsCacheInfo() {
+  const el = $('#settings-cache-size');
+  if (!el) return;
+  el.textContent = '读取中…';
+  try {
+    const r = await fetch('/api/cache/info').then(x => x.json());
+    if (r && r.ok) {
+      el.textContent = `${r.human_size}（${r.files} 个预览图文件）`;
+    } else {
+      el.textContent = '读取失败';
+    }
+  } catch {
+    el.textContent = '读取失败';
+  }
+}
+
+async function loadSettingsAccounts(refresh = false) {
+  const list = $('#settings-account-list');
+  const btn = $('#btn-settings-refresh-accounts');
+  if (!list) return;
+  if (btn) btn.disabled = true;
+  list.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'settings-hint';
+  loading.textContent = refresh ? '正在联网刷新各平台登录账号…' : '正在读取登录账号信息…';
+  list.appendChild(loading);
+  try {
+    const r = await fetch('/api/account-profiles' + (refresh ? '?refresh=1' : '')).then(x => x.json());
+    list.textContent = '';
+    if (!r || !r.ok || !Array.isArray(r.accounts)) {
+      const err = document.createElement('div');
+      err.className = 'settings-hint';
+      err.textContent = (r && r.error) || '暂时无法读取账号信息。';
+      list.appendChild(err);
+      return;
+    }
+    for (const acc of r.accounts) {
+      const row = document.createElement('div');
+      row.className = 'settings-acct-row';
+      const main = document.createElement('div');
+      main.className = 'settings-acct-main';
+      const plat = document.createElement('div');
+      plat.className = 'settings-acct-plat';
+      plat.textContent = acc.label || acc.platform;
+      const name = document.createElement('div');
+      name.className = 'settings-acct-name';
+      name.textContent = acc.logged_in ? (acc.account_name || '已登录账号') : '未登录 / 未同步';
+      main.appendChild(plat);
+      main.appendChild(name);
+      const subParts = [];
+      if (acc.detail) subParts.push(acc.detail);
+      if (acc.source_label && acc.logged_in) subParts.push('来源：' + acc.source_label);
+      if (subParts.length) {
+        const sub = document.createElement('div');
+        sub.className = 'settings-acct-sub';
+        sub.textContent = subParts.join(' · ');
+        main.appendChild(sub);
+      }
+      const pill = document.createElement('span');
+      const statusText = acc.status_text || (acc.logged_in ? '已登录' : '未登录');
+      pill.className = 'settings-pill ' + (acc.logged_in ? (statusText.includes('待') ? 'warn' : 'ok') : 'off');
+      pill.textContent = statusText;
+      row.appendChild(main);
+      row.appendChild(pill);
+      list.appendChild(row);
+    }
+  } catch (e) {
+    list.textContent = '';
+    const err = document.createElement('div');
+    err.className = 'settings-hint';
+    err.textContent = '读取失败：' + e.message;
+    list.appendChild(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runSettingsUpdateCheck() {
+  const box = $('#settings-update-result');
+  const btn = $('#btn-settings-check-update');
+  if (!box) return;
+  if (btn) btn.disabled = true;
+  box.hidden = false;
+  box.textContent = '正在检查 GitHub 最新版本…';
+  try {
+    const r = await fetch('/api/check-update').then(x => x.json());
+    box.textContent = '';
+    if (!r || !r.ok) {
+      const msg = document.createElement('div');
+      msg.textContent = (r && r.error) || '检查更新失败，请稍后重试。';
+      box.appendChild(msg);
+      if (r && r.releases_home) {
+        const link = document.createElement('a');
+        link.href = r.releases_home;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = '前往 GitHub 发布页查看 ↗';
+        box.appendChild(link);
+      }
+      return;
+    }
+    const line = document.createElement('div');
+    line.style.fontWeight = '600';
+    line.style.color = r.has_update ? '#b91c1c' : '#15803d';
+    line.textContent = r.has_update
+      ? `发现新版本 v${r.latest_version}（当前 v${r.current_version}）`
+      : `当前已是最新版本 v${r.current_version}（线上最新 v${r.latest_version}）`;
+    box.appendChild(line);
+    if (r.published_at) {
+      const meta = document.createElement('div');
+      meta.style.fontSize = '11.5px';
+      meta.style.color = '#64748b';
+      meta.textContent = '发布日期：' + r.published_at;
+      box.appendChild(meta);
+    }
+    if (r.notes) {
+      const notes = document.createElement('div');
+      notes.style.marginTop = '4px';
+      notes.style.whiteSpace = 'pre-wrap';
+      notes.style.color = '#475569';
+      notes.textContent = r.notes;
+      box.appendChild(notes);
+    }
+    const linkWrap = document.createElement('div');
+    linkWrap.style.marginTop = '6px';
+    const link = document.createElement('a');
+    link.href = r.release_url || r.releases_home;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = r.has_update ? '前往 GitHub 下载新版本 ↗' : '查看 GitHub 发布主页 ↗';
+    linkWrap.appendChild(link);
+    box.appendChild(linkWrap);
+  } catch (e) {
+    box.textContent = '检查更新出错：' + e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+$('#btn-settings')?.addEventListener('click', () => {
+  const dialog = $('#settings-dialog');
+  if (dialog && !dialog.open) dialog.showModal();
+  void loadSettingsCacheInfo();
+  void loadSettingsAccounts(false);
+});
+$('#btn-settings-close')?.addEventListener('click', () => {
+  const dialog = $('#settings-dialog');
+  if (dialog?.open) dialog.close();
+});
+$('#btn-settings-clear-cache')?.addEventListener('click', async () => {
+  const btn = $('#btn-settings-clear-cache');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/cache/clear', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then(x => x.json());
+    if (r && r.ok) {
+      toast(r.removed_files > 0 ? `已清理 ${r.removed_files} 个预览图，释放 ${r.human_freed}` : '当前没有可清理的预览图缓存', 'success');
+      await loadSettingsCacheInfo();
+    } else {
+      toast((r && r.error) || '清理缓存失败', 'error');
+    }
+  } catch (e) {
+    toast('清理缓存出错：' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+$('#btn-settings-refresh-accounts')?.addEventListener('click', () => void loadSettingsAccounts(true));
+$('#btn-settings-check-update')?.addEventListener('click', () => void runSettingsUpdateCheck());
 $('#btn-author-hist-close')?.addEventListener('click', () => {
   const dialog = $('#author-history-dialog');
   if (dialog?.open) dialog.close();
@@ -3858,6 +4082,7 @@ void loadDownloadHistory();
 void loadDownloadHistory('auto');
 void updateFavorites();
 setInterval(() => {
+  if (document.hidden) return;
   void loadDownloadHistory();
   void loadDownloadHistory('auto');
   if (authorHistoryJob) void loadDownloadHistory('author');
