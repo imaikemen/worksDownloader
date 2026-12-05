@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -303,7 +304,8 @@ class V198Tests(unittest.TestCase):
                     }))
                 return Mock(returncode=0, stdout="video\n")
 
-            with patch.object(CORE, "require_executable", return_value="ffmpeg.exe"), \
+            with patch.dict(os.environ, {"WECHAT_FORCE_EXTERNAL_FFMPEG": "1"}), \
+                    patch.object(CORE, "require_executable", return_value="ffmpeg.exe"), \
                     patch.object(CORE, "sibling_executable", return_value="ffprobe.exe"), \
                     patch.object(CORE, "run_background_process", side_effect=fake_run):
                 meta = CORE.probe_video_file(src)

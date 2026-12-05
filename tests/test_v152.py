@@ -1,3 +1,4 @@
+import os
 import tempfile
 import threading
 import unittest
@@ -85,7 +86,8 @@ class DownloaderTests(unittest.TestCase):
             "cover": {"url_pre": cover},
         }]}
         response = Mock(returncode=0, stdout=json.dumps(data))
-        with patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
+        with patch.dict(os.environ, {"WECHAT_REDBOOK_NATIVE": "0"}), \
+                patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
                 patch.object(CORE, "_firefox_xiaohongshu_cookie_file", return_value=None), \
                 patch.object(CORE.subprocess, "run", return_value=response):
             creator, [item] = CORE._xiaohongshu_full_inventory(profile, "firefox")

@@ -28,8 +28,13 @@ hiddenimports = [
     'PIL.Image', 'PIL.ImageOps', 'PIL.JpegImagePlugin', 'PIL.PngImagePlugin',
     'PIL.WebPImagePlugin', 'PIL.AvifImagePlugin', 'PIL.GifImagePlugin',
     'configparser', 'sqlite3', 'ipaddress', 'mimetypes', 'http.cookiejar',
-    'html.parser', 'html', 'argparse', 'tempfile', 'uuid', 'shutil',
+    'html.parser', 'html', 'html.entities', 'argparse', 'tempfile', 'uuid', 'shutil',
     'socket', 'ssl', 'datetime', 'urllib.request', 'urllib.parse', 'urllib.error',
+    # Stdlib modules imported dynamically by vendored yt_dlp in core/vendor/transparent-core
+    'xml', 'xml.etree.ElementTree', 'fileinput', 'netrc', 'optparse', 'shlex',
+    'getpass', 'hmac', 'glob', 'quopri', 'email.header', 'email.message', 'email.utils',
+    'unicodedata', 'zipfile', 'gzip', 'zlib', 'calendar', 'array', 'binascii',
+    'bisect', 'heapq', 'msvcrt', 'secrets', 'struct', 'dataclasses', 'asyncio',
     'core.media_ops', 'core.redbook_native',
 ]
 

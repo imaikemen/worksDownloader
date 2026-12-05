@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -202,6 +203,7 @@ class V188RegressionTests(unittest.TestCase):
 
         profile_url = "https://www.xiaohongshu.com/user/profile/638b68b6000000001f015fdb"
         with (
+            patch.dict(os.environ, {"WECHAT_REDBOOK_NATIVE": "0"}),
             patch.object(CORE, "_redbook_command", return_value=["node", "cli.js"]),
             patch.object(CORE, "_firefox_xiaohongshu_cookie_file", return_value=None),
             patch.object(CORE, "run_background_process", side_effect=fake_run),

@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import os
 import app_runtime
 from PIL import Image
 import json
@@ -306,7 +307,8 @@ class XiaohongshuTests(unittest.TestCase):
             ],
         }
         completed = mock.Mock(returncode=0, stdout=json.dumps(payload, ensure_ascii=False), stderr="")
-        with mock.patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
+        with mock.patch.dict(os.environ, {"WECHAT_REDBOOK_NATIVE": "0"}), \
+                mock.patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
                 mock.patch.object(CORE, "_firefox_xiaohongshu_cookie_file", return_value=None), \
                 mock.patch.object(CORE.subprocess, "run", return_value=completed):
             creator, items = CORE._xiaohongshu_full_inventory(url, "firefox")

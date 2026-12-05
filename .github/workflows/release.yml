@@ -40,6 +40,7 @@ jobs:
           $env:WORKS_ARCHIVE_ROOT = Join-Path $env:RUNNER_TEMP 'ci-archive'
           New-Item -ItemType Directory -Force -Path $env:WORKS_ASSISTANT_DATA, $env:WORKS_ARCHIVE_ROOT | Out-Null
           python -m unittest discover -s tests -p "test_*.py" -v
+          python -c "import pathlib, tempfile, av; from core import media_ops; assert media_ops.backend_label() == 'pyav-native', media_ops.backend_label(); mp4 = pathlib.Path('tests/fixtures/valid.mp4'); info = media_ops.probe_video_native(mp4); assert info and info['readable'] and info['width'] > 0, info; td = pathlib.Path(tempfile.mkdtemp()); cov = td / 'c.jpg'; remux = td / 'r.mp4'; assert media_ops.extract_video_cover_native(mp4, cov, 0.1) is True and cov.stat().st_size > 100; assert media_ops.remux_container_native(mp4, remux) is True and remux.stat().st_size > 100; print('PyAV smoke OK:', av.__version__, info)"
 
       - name: Build slim single-file Portable EXE with PyInstaller
         run: python -m PyInstaller --clean --noconfirm build.spec

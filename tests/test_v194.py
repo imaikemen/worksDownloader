@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -30,7 +31,8 @@ class V194Tests(unittest.TestCase):
             return Mock(returncode=0, stdout=json.dumps(payload), stderr="")
 
         budget = app_runtime.TimeBudget(app_runtime.CHECK_SECONDS)
-        with patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
+        with patch.dict(os.environ, {"WECHAT_REDBOOK_NATIVE": "0"}), \
+                patch.object(CORE, "_redbook_command", return_value=["redbook"]), \
                 patch.object(CORE, "_firefox_xiaohongshu_cookie_file", return_value=None), \
                 patch.object(CORE, "run_background_process", side_effect=fake_run):
             creator, items = budget.call(
