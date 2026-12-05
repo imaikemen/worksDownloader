@@ -21,7 +21,7 @@ import java.nio.ByteBuffer;
  * required by core/media_ops.py — zero FFmpeg, zero Pillow, zero Node.js.
  */
 final class MediaBridge {
-    private static final int MUX_BUFFER_BYTES = 2 * 1024 * 1024;
+    private static final int MUX_BUFFER_BYTES = 4 * 1024 * 1024;
 
     private MediaBridge() {}
 
@@ -322,19 +322,24 @@ final class MediaBridge {
 
     private static void copyTrackSamples(MediaExtractor extractor, MediaMuxer muxer, int muxTrackIndex, ByteBuffer buf) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        long lastPts = -1;
+        long lastValidPts = 0;
         while (true) {
             buf.clear();
             int sampleSize = extractor.readSampleData(buf, 0);
             if (sampleSize < 0) break;
             long pts = extractor.getSampleTime();
-            if (pts < 0) pts = lastPts >= 0 ? lastPts + 1 : 0;
-            if (pts < lastPts) pts = lastPts;
-            lastPts = pts;
+            if (pts < 0) {
+                pts = lastValidPts;
+            } else {
+                lastValidPts = pts;
+            }
+            int sampleFlags = extractor.getSampleFlags();
             info.offset = 0;
             info.size = sampleSize;
             info.presentationTimeUs = pts;
-            info.flags = extractor.getSampleFlags();
+            info.flags = ((sampleFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0)
+                    ? MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    : 0;
             muxer.writeSampleData(muxTrackIndex, buf, info);
             extractor.advance();
         }

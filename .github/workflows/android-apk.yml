@@ -30,19 +30,25 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK (API 35)
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Run Android compatibility unit tests
         run: python -m unittest android/tests/test_share_links.py android/tests/test_mobile_login.py -v
 
       - name: Build slim arm64-v8a Debug APK (zero FFmpeg / Node / Pillow)
         working-directory: android
-        env:
-          WORKS_BUILD_PYTHON: python3
         run: |
+          PY311="$(command -v python3)"
+          echo "Using Chaquopy buildPython: $PY311 ($("$PY311" --version))"
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          WORKS_BUILD_PYTHON="$PY311" ./gradlew :app:assembleDebug --no-daemon
 
       - name: Stage APK and print size
         run: |
