@@ -18,6 +18,20 @@ Windows、Android 和 iOS 三端统一发布 **v2.1.2**。本次版本首次正�
   - Windows 以进程内 `PyAV` 替代约 270 MB 独立 `ffmpeg.exe + ffprobe.exe` 并去除重复 `yt_dlp`；安装包从 ~243 MB 降至 ~47 MB。
   - Android 以系统原生 `MediaBridge`（`ImageDecoder` + `MediaMetadataRetriever` + `MediaExtractor`/`MediaMuxer`）替代 FFmpeg 与 Pillow；APK 从 ~132 MB 降至 ~13.8 MB。
 
+### 📱 iOS 无签名 IPA 自签安装教程（Sideloadly + iTunes，0 元免费）
+无需越狱或付费开发者账号，普通免费 Apple ID 即可在电脑上完成自签（单 Bundle 仅占 1 个免费 App 槽位）：
+
+1. **下载官方工具**（macOS 只需安装 Sideloadly，无需 iTunes / iCloud）：
+   - **Sideloadly（自签工具）**：[官网 sideloadly.io](https://sideloadly.io/) ｜ [Windows 64位直链](https://sideloadly.io/SideloadlySetup64.exe) ｜ [Windows 32位](https://sideloadly.io/SideloadlySetup32.exe) ｜ [macOS 版](https://sideloadly.io/SideloadlySetup.dmg)
+   - **Apple 官方 iTunes（Windows 必装，⚠️ 请勿装微软商店版）**：[Windows 64位独立安装包](https://www.apple.com/itunes/download/win64) ｜ [Windows 32位](https://www.apple.com/itunes/download/win32)
+   - **Apple 官方 iCloud（Windows 独立版，推荐配合安装）**：[iCloudSetup.exe](https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe)
+   - *若电脑已安装微软商店版 iTunes / iCloud，请先卸载再装上述官网独立版。*
+2. **安装与签名**：用数据线连接 iPhone 到电脑并在手机上点 **「信任此电脑」** → 打开 Sideloadly，把 `WorksDownloader-v2.1.2-iOS-Unsigned.ipa` 拖入窗口 → 填入免费 Apple ID（可用备用小号）点 **Start** 并完成双重认证，等待出现 `Done`。
+3. **首次在手机上开启权限**：
+   - 打开 `设置 → 隐私与安全性 → 开发者模式` 并按提示重启（仅首次）；
+   - 打开 `设置 → 通用 → VPN 与设备管理` → 点击你的 Apple ID → 点「信任」。
+4. **每 7 天续签不丢数据**：免费签名每 7 天到期，到期前用**同一个 Apple ID** 重新覆盖签名（或开启 Sideloadly Wi-Fi 续签 / 使用 [SideStore](https://sidestore.io/) 无线续签），**常看作者、登录态、历史与已保存作品完整保留**。
+
 ### 校验与使用说明
 - 所有安装包 SHA-256 校验值见 `SHA256SUMS.txt`。[项目首页与历次更新](https://github.com/imaikemen/worksDownloader#历次版本更新)
 - Windows 首次运行如遇 SmartScreen「未知发布者」提示，点击「更多信息 → 仍要运行」即可。
@@ -38,5 +52,9 @@ Unified **v2.1.2** release across **Windows, Android, and iOS**, introducing the
 - **New iOS Port**: Zero-subprocess embedded Python 3.13 + Apple `ImageIO`/`AVFoundation` bridge, mobile share-link resolution, native login toolbar with app-jump blocking, Dynamic Island safe-area support, and background keep-alive.
 - **Unified Settings (`⚙️`) Modal (All 3 Platforms)**: Preview thumbnail cache size inspection & safe cleanup, active logged-in account viewer across all 6 platform channels, and multi-source GitHub release update checker.
 - **Massive Package Slimming**: Removed Node.js, `node_modules`, external FFmpeg/ffprobe binaries, and Android Pillow while preserving every v2.1.1 feature across Douyin, Xiaohongshu / RedNote, Weibo, X, and Bilibili.
+
+### How to Self-Sign the iOS IPA (Sideloadly + iTunes, Free)
+- **Tools**: [Sideloadly](https://sideloadly.io/) ([Win64](https://sideloadly.io/SideloadlySetup64.exe) / [Win32](https://sideloadly.io/SideloadlySetup32.exe) / [macOS](https://sideloadly.io/SideloadlySetup.dmg)); on Windows also install the **non-Microsoft Store** [Apple iTunes 64-bit](https://www.apple.com/itunes/download/win64) (and optionally [iCloudSetup.exe](https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe)).
+- **Steps**: Connect iPhone via USB and tap *Trust* → drag `WorksDownloader-v2.1.2-iOS-Unsigned.ipa` into Sideloadly → enter any free Apple ID and click **Start** → on iPhone enable **Settings → Privacy & Security → Developer Mode** and trust your Apple ID under **Settings → General → VPN & Device Management**. Re-signing every 7 days with the same Apple ID preserves all data.
 
 Verify file hashes against `SHA256SUMS.txt`. Strictly for personal learning, technical research, and creators backing up their own public works.

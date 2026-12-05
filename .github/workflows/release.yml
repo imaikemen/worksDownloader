@@ -109,7 +109,14 @@ jobs:
           PY311="$(command -v python3)"
           echo "Using Chaquopy buildPython: $PY311 ($("$PY311" --version))"
           chmod +x gradlew
-          WORKS_BUILD_PYTHON="$PY311" ./gradlew :app:assembleDebug --no-daemon
+          for attempt in 1 2 3; do
+            echo "=== Gradle build attempt $attempt ==="
+            if WORKS_BUILD_PYTHON="$PY311" ./gradlew :app:assembleDebug --no-daemon --stacktrace; then
+              exit 0
+            fi
+            sleep 8
+          done
+          exit 1
 
       - name: Stage Android APK
         run: |

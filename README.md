@@ -11,6 +11,37 @@
 
 **v2.1.2** brings unified **Windows, Android, and iOS** builds together in the [v2.1.2 release](https://github.com/imaikemen/worksDownloader/releases/tag/v2.1.2): a brand-new 23 MB iOS unsigned IPA with background keep-alive, 5x–10x smaller Windows (~47 MB) and Android (~13.8 MB) packages powered by native in-process media bridges, and a unified Settings (`⚙️`) panel across all three platforms.
 
+### 📱 iOS 无签名 IPA 免费自签教程（Sideloadly + iTunes）
+
+无需越狱、无需 99 美元开发者账号，普通免费 Apple ID 即可 3 分钟装到 iPhone / iPad（单 Bundle 仅占 1 个免费 App 槽位）：
+
+1. **下载所需官方工具**（macOS 只需装 Sideloadly，无需安装 iTunes / iCloud）：
+   - **Sideloadly（自签工具）**：[官网 sideloadly.io](https://sideloadly.io/) ｜ [Windows 64位直链](https://sideloadly.io/SideloadlySetup64.exe) ｜ [Windows 32位](https://sideloadly.io/SideloadlySetup32.exe) ｜ [macOS 版](https://sideloadly.io/SideloadlySetup.dmg)
+   - **Apple 官方 iTunes（Windows 必装，⚠️ 切勿使用微软商店版）**：[Windows 64位独立安装包](https://www.apple.com/itunes/download/win64) ｜ [Windows 32位](https://www.apple.com/itunes/download/win32)
+   - **Apple 官方 iCloud（Windows 独立版，推荐一并安装防报错）**：[Windows 独立安装包](https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe)
+   - *注：如果电脑之前装过微软商店版 iTunes 或 iCloud，请先卸载再安装上述官网独立版。*
+2. **连接设备并导入 IPA**：用数据线连接 iPhone 到电脑，在手机弹窗点 **「信任此电脑」**；打开 Sideloadly，确认 `iDevice` 已识别设备，将 `WorksDownloader-v2.1.2-iOS-Unsigned.ipa` 拖入窗口。
+3. **签名并安装**：在 `Apple ID` 填入免费 Apple 账号（可用备用免费小号），点击 **Start**，按提示输入密码与 6 位双重验证码，等待进度提示 `Done` 即安装完成。
+4. **手机端首次信任（仅第一次需要）**：
+   - **开启开发者模式**（iOS 16+）：打开手机 `设置 → 隐私与安全性 → 开发者模式` 打开并按提示重启。
+   - **信任证书**：打开 `设置 → 通用 → VPN 与设备管理` → 点击你的 Apple ID → 点「信任」。
+5. **7 天续签与数据保留**：免费账号签名有效期为 **7 天**；到期前用**同一个 Apple ID** 重新连接 Sideloadly 覆盖签名（或勾选 Sideloadly Wi-Fi 自动续签 / 改用 [SideStore](https://sidestore.io/) 手机无线续签），**常看作者、登录态、下载历史与已保存作品全部保留，不会清空**。详细说明与故障排查见 [iOS 版使用与构建指南](./ios/使用与构建.md)。
+
+<details>
+<summary><b>📱 English: How to Self-Sign the iOS IPA with Sideloadly &amp; iTunes (Free)</b></summary>
+
+1. **Download official tools** *(macOS users only need Sideloadly — skip iTunes/iCloud)*:
+   - **Sideloadly**: [sideloadly.io](https://sideloadly.io/) | [Windows 64-bit](https://sideloadly.io/SideloadlySetup64.exe) | [Windows 32-bit](https://sideloadly.io/SideloadlySetup32.exe) | [macOS](https://sideloadly.io/SideloadlySetup.dmg)
+   - **Apple iTunes (Windows non-Microsoft Store version required)**: [Windows 64-bit](https://www.apple.com/itunes/download/win64) | [Windows 32-bit](https://www.apple.com/itunes/download/win32)
+   - **Apple iCloud (Windows non-Store version, recommended)**: [iCloudSetup.exe](https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe)
+   - *Uninstall any Microsoft Store version of iTunes/iCloud first before installing the standalone web installers above.*
+2. **Connect & load IPA**: Plug in your iPhone/iPad via USB and tap **Trust This Computer**. Open Sideloadly, verify your device appears under `iDevice`, and drag `WorksDownloader-v2.1.2-iOS-Unsigned.ipa` onto the window.
+3. **Sign & install**: Enter any free Apple ID (a dedicated burner Apple ID works fine), click **Start**, complete password / 2FA verification, and wait for `Done`.
+4. **First-time iOS setup**: Enable **Settings → Privacy & Security → Developer Mode** (reboot if prompted), then trust your Apple ID under **Settings → General → VPN & Device Management**.
+5. **7-day refresh**: Free Apple IDs expire every 7 days. Re-sign with the **same Apple ID** (or enable Sideloadly Wi-Fi auto-refresh / [SideStore](https://sidestore.io/)) — all downloaded files, favorites, history, and cookies stay intact.
+
+</details>
+
 ## 历次版本更新
 
 | 版本 | 主要更新 |
